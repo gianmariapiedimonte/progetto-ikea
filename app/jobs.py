@@ -1,0 +1,202 @@
+"""Lavori in background: analisi dei documenti e generazione del programma lavori."""
+
+import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+
+from . import ai, db, docs, embeddings, scheduler
+from .db import Jsonb
+
+log = logging.getLogger("jobs")
+_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="job")
+
+
+def submit(fn, *args) -> None:
+    def wrapped():
+        try:
+            fn(*args)
+        except Exception:  # già registrato nello stato; qui solo log
+            log.exception("Lavoro %s fallito", fn.__name__)
+
+    _executor.submit(wrapped)
+
+
+# ---------------------------------------------------------------------------
+# Indice di ricerca
+
+
+def _salva_chunks(doc: dict, frammenti: list[tuple[int, str]]) -> None:
+    if not frammenti:
+        return
+    vettori = embeddings.embed([t for _, t in frammenti], "document")
+    with db.conn() as c:
+        with c.cursor() as cur:
+            for k, (pagina, testo) in enumerate(frammenti):
+                emb = vettori[k] if vettori else None
+                cur.execute(
+                    "INSERT INTO chunks (documento_id, commessa_id, pagina, testo, embedding) VALUES (%s, %s, %s, %s, %s)",
+                    (doc["id"], doc["commessa_id"], pagina, testo, str(emb) if emb else None),
+                )
+
+
+def _frammenti_da_estratto(estratto: dict, tipo: str) -> list[tuple[int, str]]:
+    """Rende ricercabili anche i dati letti da Claude (utile per scansioni e disegni senza testo)."""
+    per_pagina: dict[int, list[str]] = {}
+
+    def visita(nome: str, valore):
+        if isinstance(valore, list):
+            for item in valore:
+                if isinstance(item, dict):
+                    pagina = int(item.get("pagina") or 0)
+                    testo = "; ".join(
+                        f"{k}: {v if not isinstance(v, list) else ', '.join(map(str, v))}"
+                        for k, v in item.items()
+                        if k != "pagina" and v not in ("", 0, None, [])
+                    )
+                    if testo:
+                        per_pagina.setdefault(pagina, []).append(f"[{tipo} · {nome}] {testo}")
+        elif isinstance(valore, str) and len(valore) > 40:
+            per_pagina.setdefault(0, []).append(f"[{tipo} · {nome}] {valore}")
+
+    for k, v in (estratto or {}).items():
+        visita(k, v)
+    out: list[tuple[int, str]] = []
+    for pagina, righe in per_pagina.items():
+        blocco: list[str] = []
+        for r in righe:
+            blocco.append(r)
+            if sum(len(x) for x in blocco) > 1500:
+                out.append((max(pagina, 1), "\n".join(blocco)))
+                blocco = []
+        if blocco:
+            out.append((max(pagina, 1), "\n".join(blocco)))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Analisi documento
+
+
+def analizza_documento(doc_id: int) -> None:
+    doc = db.one("SELECT * FROM documenti WHERE id=%s", (doc_id,))
+    if not doc:
+        return
+    try:
+        db.run("DELETE FROM chunks WHERE documento_id=%s", (doc_id,))
+        data = bytes(doc["contenuto"])
+        _salva_chunks(doc, docs.chunk_pages(docs.page_texts(data, doc["mime"])))
+
+        parts = docs.content_parts(data, doc["mime"], doc["filename"], doc["tipo"])
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            risultati = list(
+                pool.map(lambda ip: ai.leggi_parte(doc["tipo"], doc["filename"], ip[1], len(parts), ip[0]), enumerate(parts))
+            )
+        estratto = ai.unisci(doc["tipo"], risultati)
+        _salva_chunks(doc, _frammenti_da_estratto(estratto, doc["tipo"]))
+        db.run(
+            "UPDATE documenti SET stato='analizzato', errore='', estratto=%s, updated_at=now() WHERE id=%s",
+            (Jsonb(estratto), doc_id),
+        )
+    except ai.AIError as e:
+        db.run("UPDATE documenti SET stato='errore', errore=%s, updated_at=now() WHERE id=%s", (str(e), doc_id))
+    except Exception as e:
+        log.exception("Analisi documento %s", doc_id)
+        db.run(
+            "UPDATE documenti SET stato='errore', errore=%s, updated_at=now() WHERE id=%s",
+            (f"Errore imprevisto durante l'analisi ({type(e).__name__}). Riprova; se si ripete, controlla il file.", doc_id),
+        )
+        raise
+
+
+# ---------------------------------------------------------------------------
+# Programma lavori
+
+
+def _riassumi_cme(estratto: dict) -> dict:
+    """Le voci di CME in forma compatta: meno token, stessi dati."""
+    voci = [
+        f"{v['codice']} | {v['categoria']} | {v['descrizione']} | {v['quantita']} {v['um']} | € {v['importo']}"
+        for v in estratto.get("voci", [])
+    ]
+    return {
+        "voci (codice | categoria | descrizione | quantità UM | importo)": voci,
+        "totale_lavori": estratto.get("totale_lavori", 0),
+        "oneri_sicurezza": estratto.get("oneri_sicurezza", 0),
+    }
+
+
+def contesto_commessa(commessa_id: int) -> tuple[str, dict | None]:
+    righe = db.all_(
+        "SELECT tipo, filename, estratto FROM documenti WHERE commessa_id=%s AND stato='analizzato' ORDER BY tipo, id",
+        (commessa_id,),
+    )
+    commessa = db.one("SELECT nome, committente, luogo, note FROM commesse WHERE id=%s", (commessa_id,))
+    out = {"commessa": commessa, "documenti": []}
+    contratto = None
+    for r in righe:
+        estratto = r["estratto"] or {}
+        if r["tipo"] == "contratto" and contratto is None:
+            contratto = estratto
+        dati = _riassumi_cme(estratto) if r["tipo"] == "cme" else estratto
+        out["documenti"].append({"tipo": r["tipo"], "file": r["filename"], "dati": dati})
+    return json.dumps(out, ensure_ascii=False), contratto
+
+
+def date_da_contratto(contratto: dict | None, parametri: dict, cal: scheduler.Calendario) -> tuple[date, date | None]:
+    inizio = None
+    if parametri.get("data_inizio"):
+        inizio = date.fromisoformat(parametri["data_inizio"])
+    elif contratto and contratto.get("data_consegna_lavori"):
+        try:
+            inizio = date.fromisoformat(contratto["data_consegna_lavori"])
+        except ValueError:
+            pass
+    if inizio is None:
+        inizio = date.today() + timedelta(days=7)
+
+    scadenza = None
+    if contratto:
+        if contratto.get("data_ultimazione"):
+            try:
+                scadenza = date.fromisoformat(contratto["data_ultimazione"])
+            except ValueError:
+                pass
+        if scadenza is None and contratto.get("durata_giorni"):
+            g = int(contratto["durata_giorni"])
+            if contratto.get("tipo_giorni") == "lavorativi":
+                scadenza = cal.aggiungi_lavorativi(inizio, g)
+            else:
+                scadenza = inizio + timedelta(days=g - 1)
+    return inizio, scadenza
+
+
+def ricalcola(piano: dict, parametri: dict, contratto: dict | None) -> dict:
+    anni = range(date.today().year - 2, date.today().year + 15)
+    cal = scheduler.Calendario.da_parametri(parametri, anni)
+    inizio, scadenza = date_da_contratto(contratto, parametri, cal)
+    return scheduler.calcola(piano, parametri, inizio, scadenza)
+
+
+def genera_programma(prog_id: int) -> None:
+    prog = db.one("SELECT * FROM programmi WHERE id=%s", (prog_id,))
+    if not prog:
+        return
+    try:
+        contesto, contratto = contesto_commessa(prog["commessa_id"])
+        parametri = prog["parametri"] or {}
+        bozza = ai.genera_piano(contesto, parametri)
+        piano = ricalcola(bozza, parametri, contratto)
+        db.run(
+            "UPDATE programmi SET stato='pronto', errore='', piano=%s, updated_at=now() WHERE id=%s",
+            (Jsonb(piano), prog_id),
+        )
+    except (ai.AIError, scheduler.SchedulerError) as e:
+        db.run("UPDATE programmi SET stato='errore', errore=%s, updated_at=now() WHERE id=%s", (str(e), prog_id))
+    except Exception as e:
+        log.exception("Generazione programma %s", prog_id)
+        db.run(
+            "UPDATE programmi SET stato='errore', errore=%s, updated_at=now() WHERE id=%s",
+            (f"Errore imprevisto durante la generazione ({type(e).__name__}). Riprova.", prog_id),
+        )
+        raise
