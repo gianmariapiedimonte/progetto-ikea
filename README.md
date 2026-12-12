@@ -53,6 +53,11 @@ Il programma generato è una bozza ragionata: va verificato dal tecnico responsa
 | `VOYAGE_API_KEY` | no | Ricerca semantica con Voyage AI, usata solo se manca `OPENAI_API_KEY` |
 | `CLAUDE_MODEL` | no | Predefinito `claude-opus-5-5` |
 | `MAX_UPLOAD_MB` | no | Limite per file, predefinito 150 |
+| `LIMITE_SPESA_EUR` | no | Limite di spesa AI per mese solare, predefinito 100. Raggiunto il limite l'AI si ferma fino al mese dopo |
+| `OPENAI_PREZZO_INPUT` / `OPENAI_PREZZO_INPUT_CACHE` / `OPENAI_PREZZO_OUTPUT` / `OPENAI_PREZZO_EMBEDDING` | no | Prezzi in dollari per milione di token usati per la stima (predefiniti prudenti: 5 / 0,5 / 40 / 0,02) |
+| `CAMBIO_USD_EUR` | no | Cambio per la stima in euro, predefinito 0,95 |
+
+La riga in fondo alla pagina mostra la spesa AI del mese: è una stima calcolata dai token di ogni risposta, il conto ufficiale è su platform.openai.com → Usage.
 
 ## Sviluppo locale
 

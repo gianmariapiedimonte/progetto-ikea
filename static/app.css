@@ -39,7 +39,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .side-btn svg { width: 20px; height: 20px; }
 .side-sep { flex: 1; min-height: var(--space-6); }
 
-.main { padding: var(--space-5) var(--space-7) var(--space-8) var(--space-6); min-width: 0; }
+.main { padding: var(--space-5) var(--space-7) calc(var(--space-8) + 40px) var(--space-6); min-width: 0; }
+.spesa-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; align-items: center; gap: var(--space-4);
+  padding: var(--space-2) var(--space-6) var(--space-2) 112px; background: var(--card); border-top: .8px solid var(--line);
+  font-size: 13px; color: var(--text-2); }
+.spesa-bar:empty { display: none; }
+.spesa-bar b { color: var(--graphite); }
+.spesa-meter { width: 160px; height: 6px; border-radius: var(--radius-pill); background: var(--soft); overflow: hidden; }
+.spesa-meter > span { display: block; height: 100%; background: var(--success); border-radius: inherit; }
+.spesa-bar.warn .spesa-meter > span { background: var(--warning); }
+.spesa-bar.err { background: var(--danger-soft); color: #8E2A20; }
+.spesa-bar.err .spesa-meter > span { background: var(--danger); }
+@media (max-width: 720px) { .spesa-bar { padding-left: var(--space-4); flex-wrap: wrap; gap: var(--space-2) var(--space-4); } }
 .topbar { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-6); min-height: 40px; }
 .crumbs { font-size: 14px; color: var(--text-muted); display: flex; gap: var(--space-2); align-items: center; flex: 1; min-width: 0; }
 .crumbs a { color: var(--text-muted); }

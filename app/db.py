@@ -64,6 +64,20 @@ CREATE TABLE IF NOT EXISTS programmi (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS programmi_commessa_idx ON programmi(commessa_id);
+
+CREATE TABLE IF NOT EXISTS spesa_ai (
+    id SERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    fornitore TEXT NOT NULL,
+    modello TEXT NOT NULL DEFAULT '',
+    operazione TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    embed_tokens INTEGER NOT NULL DEFAULT 0,
+    costo_eur NUMERIC(12, 6) NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS spesa_ai_data_idx ON spesa_ai(created_at);
 """
 
 

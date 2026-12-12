@@ -5,6 +5,7 @@ Con OPENAI_API_KEY si usano gli embedding OpenAI; altrimenti, se c'è VOYAGE_API
 
 import logging
 
+from . import spesa
 from .config import EMBED_DIM, EMBED_MODEL, OPENAI_API_KEY, OPENAI_EMBED_MODEL, VOYAGE_API_KEY
 
 log = logging.getLogger("embeddings")
@@ -40,6 +41,8 @@ def _get_client():
 def _batch(texts: list[str], input_type: str) -> list[list[float]]:
     if _provider() == "openai":
         res = _get_client().embeddings.create(model=OPENAI_EMBED_MODEL, input=texts, dimensions=EMBED_DIM)
+        if res.usage is not None:
+            spesa.registra("openai", OPENAI_EMBED_MODEL, "ricerca", embed_tok=res.usage.total_tokens or 0)
         return [d.embedding for d in sorted(res.data, key=lambda d: d.index)]
     return _get_client().embed(texts, model=EMBED_MODEL, input_type=input_type, output_dimension=EMBED_DIM).embeddings
 
@@ -48,6 +51,8 @@ def embed(texts: list[str], input_type: str) -> list[list[float]] | None:
     """Restituisce un vettore per testo, oppure None se gli embedding non sono attivi o falliscono."""
     if not enabled() or not texts:
         return None
+    if _provider() == "openai" and spesa.limite_superato():
+        return None  # oltre il limite di spesa: resta la ricerca full-text
     out: list[list[float]] = []
     try:
         for i in range(0, len(texts), 64):

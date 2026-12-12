@@ -122,6 +122,7 @@ async function render() {
   const r = route();
   app.innerHTML = String(shell(r));
   $("#logout").onclick = async () => { await api("POST", "/api/logout"); state.me.autenticato = false; render(); };
+  aggiornaSpesa();
   const main = $("#view");
   if (r.view === "home") await renderHome(main);
   else await renderCommessa(main, r);
@@ -137,8 +138,25 @@ function shell(r) {
       <button class="side-btn" id="logout" title="Esci" aria-label="Esci">${raw(I.logout)}</button>
     </nav>
     <main class="main"><div id="view"></div></main>
+    <footer class="spesa-bar no-print" id="spesa-bar" aria-live="polite"></footer>
   </div>`;
 }
+
+// Riga in basso con la spesa AI del mese e il limite
+const euro = (n) => n.toLocaleString("it-IT", { style: "currency", currency: "EUR" });
+async function aggiornaSpesa() {
+  const bar = $("#spesa-bar");
+  if (!bar) return;
+  try {
+    const s = await api("GET", "/api/spesa");
+    const livello = s.superato ? "err" : s.percentuale >= 80 ? "warn" : "ok";
+    bar.className = `spesa-bar no-print ${livello}`;
+    bar.innerHTML = String(html`<span>Spesa AI di ${s.mese}: <b>${euro(s.speso_eur)}</b> su ${euro(s.limite_eur)}</span>
+      <span class="spesa-meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${s.percentuale}" aria-label="Spesa sul limite"><span style="width:${s.percentuale}%"></span></span>
+      <span class="caption">${s.superato ? "Limite raggiunto: l'AI è ferma fino al mese prossimo" : "stima calcolata dall'app"}</span>`);
+  } catch { bar.textContent = ""; }
+}
+setInterval(() => { if (state.me && state.me.autenticato) aggiornaSpesa(); }, 30000);
 
 function topbar(crumbs, actions = "") {
   return html`<div class="topbar">

@@ -40,7 +40,7 @@ def client():
     db.close_pool()
     calls = []
 
-    def finto_structured(system, content, schema, effort="high", max_tokens=64000):
+    def finto_structured(system, content, schema, effort="high", max_tokens=64000, operazione=""):
         calls.append(schema)
         testo = " ".join(b.get("text", "") for b in content if b["type"] == "text")
         if schema is ai.schemas.PIANO:
@@ -161,3 +161,23 @@ def test_flusso_completo(client):
 
     assert client.delete(f"/api/commesse/{cid}").status_code == 200
     assert client.get(f"/api/commesse/{cid}").status_code == 404
+
+
+def test_spesa_e_limite(client):
+    from app import spesa
+
+    db.run("DELETE FROM spesa_ai")
+    s = client.get("/api/spesa").json()
+    assert s["speso_eur"] == 0 and s["limite_eur"] == spesa.LIMITE_EUR and s["superato"] is False
+
+    # 1 milione di token in input e 100 mila in output ai prezzi stimati
+    spesa.registra("openai", "gpt-5.5", "prova", input_tok=1_000_000, output_tok=100_000)
+    atteso = (spesa.PREZZI_USD["openai"]["input"] + 0.1 * spesa.PREZZI_USD["openai"]["output"]) * spesa.CAMBIO_USD_EUR
+    assert abs(client.get("/api/spesa").json()["speso_eur"] - round(atteso, 2)) < 0.01
+
+    # Oltre il limite le chiamate all'AI si fermano con un messaggio chiaro
+    db.run("INSERT INTO spesa_ai (fornitore, operazione, costo_eur) VALUES ('openai', 'prova', %s)", (spesa.LIMITE_EUR,))
+    assert client.get("/api/spesa").json()["superato"] is True
+    with pytest.raises(ai.AIError, match="Limite di spesa"):
+        ai._call("sistema", [{"type": "text", "text": "ciao"}], "low", 100)
+    db.run("DELETE FROM spesa_ai")

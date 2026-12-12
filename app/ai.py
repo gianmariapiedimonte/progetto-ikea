@@ -8,7 +8,7 @@ e vengono convertiti per il fornitore in uso.
 import json
 import logging
 
-from . import schemas
+from . import schemas, spesa
 from .config import AI_PROVIDER, CLAUDE_MODEL, OPENAI_API_KEY, OPENAI_MODEL
 
 log = logging.getLogger("ai")
@@ -54,7 +54,7 @@ def _openai_content(content: list[dict]) -> list[dict]:
     return out
 
 
-def _openai_call(system: str, content: list[dict], effort: str, max_tokens: int, schema: dict | None) -> str:
+def _openai_call(system: str, content: list[dict], effort: str, max_tokens: int, schema: dict | None, operazione: str) -> str:
     import openai
 
     kwargs: dict = {
@@ -85,6 +85,15 @@ def _openai_call(system: str, content: list[dict], effort: str, max_tokens: int,
         log.warning("OpenAI: connessione non riuscita: %s", e)
         raise AIError("Impossibile raggiungere l'API di OpenAI. Riprova più tardi.") from e
 
+    u = resp.usage
+    if u is not None:
+        dettagli = getattr(u, "input_tokens_details", None)
+        spesa.registra(
+            "openai", OPENAI_MODEL, operazione,
+            input_tok=u.input_tokens or 0,
+            cache_tok=(getattr(dettagli, "cached_tokens", 0) or 0) if dettagli else 0,
+            output_tok=u.output_tokens or 0,
+        )
     for item in resp.output or []:
         for c in getattr(item, "content", None) or []:
             if getattr(c, "type", "") == "refusal":
@@ -138,7 +147,7 @@ def _final_message(**kwargs):
         raise
 
 
-def _claude_call(system: str, content, effort: str, max_tokens: int, schema: dict | None) -> str:
+def _claude_call(system: str, content, effort: str, max_tokens: int, schema: dict | None, operazione: str) -> str:
     import anthropic
 
     output_config: dict = {"effort": effort}
@@ -161,6 +170,13 @@ def _claude_call(system: str, content, effort: str, max_tokens: int, schema: dic
         raise AIError(f"Errore dall'API di Claude ({e.status_code}): {e.message}") from e
     except anthropic.APIConnectionError as e:
         raise AIError("Impossibile raggiungere l'API di Claude. Riprova più tardi.") from e
+    if msg.usage is not None:
+        spesa.registra(
+            "anthropic", CLAUDE_MODEL, operazione,
+            input_tok=(msg.usage.input_tokens or 0) + (getattr(msg.usage, "cache_read_input_tokens", 0) or 0),
+            cache_tok=getattr(msg.usage, "cache_read_input_tokens", 0) or 0,
+            output_tok=msg.usage.output_tokens or 0,
+        )
     if msg.stop_reason == "refusal":
         raise AIError("Claude ha rifiutato la richiesta per motivi di sicurezza. Controlla il contenuto del documento.")
     if msg.stop_reason == "max_tokens":
@@ -172,14 +188,20 @@ def _claude_call(system: str, content, effort: str, max_tokens: int, schema: dic
 # Interfaccia comune
 
 
-def _call(system: str, content, effort: str, max_tokens: int, schema: dict | None = None) -> str:
+def _call(system: str, content, effort: str, max_tokens: int, schema: dict | None = None, operazione: str = "") -> str:
+    if spesa.limite_superato():
+        stato = spesa.stato()
+        raise AIError(
+            f"Limite di spesa raggiunto: {stato['speso_eur']:.2f} € su {stato['limite_eur']:.0f} € questo mese. "
+            "L'AI riparte il mese prossimo, oppure alza LIMITE_SPESA_EUR su Railway."
+        )
     if AI_PROVIDER == "openai":
-        return _openai_call(system, content, effort, max_tokens, schema)
-    return _claude_call(system, content, effort, max_tokens, schema)
+        return _openai_call(system, content, effort, max_tokens, schema, operazione)
+    return _claude_call(system, content, effort, max_tokens, schema, operazione)
 
 
-def structured(system: str, content: list[dict], schema: dict, effort: str = "high", max_tokens: int = 64000) -> dict:
-    testo = _call(system, content, effort, max_tokens, schema)
+def structured(system: str, content: list[dict], schema: dict, effort: str = "high", max_tokens: int = 64000, operazione: str = "") -> dict:
+    testo = _call(system, content, effort, max_tokens, schema, operazione)
     try:
         return json.loads(testo)
     except json.JSONDecodeError as e:
@@ -222,7 +244,7 @@ def leggi_parte(tipo: str, filename: str, part: dict, totale_parti: int, indice:
     if totale_parti > 1:
         contesto += f", parte {indice + 1} di {totale_parti}: contiene le pagine da {prima} a {ultima} del file originale"
     content = list(part["blocks"]) + [{"type": "text", "text": f"{ISTRUZIONI_TIPO[tipo]}\n\n{contesto}."}]
-    return structured(SYSTEM_LETTURA, content, schemas.SCHEMI_DOCUMENTO[tipo], effort="medium")
+    return structured(SYSTEM_LETTURA, content, schemas.SCHEMI_DOCUMENTO[tipo], effort="medium", operazione=f"lettura {tipo}")
 
 
 def unisci(tipo: str, risultati: list[dict]) -> dict:
@@ -278,7 +300,7 @@ def genera_piano(contesto: str, parametri: dict) -> dict:
         "",
         "Costruisci il cronoprogramma completo.",
     ]
-    return structured(SYSTEM_PIANO, [{"type": "text", "text": "\n".join(richiesta)}], schemas.PIANO, effort="high", max_tokens=128000)
+    return structured(SYSTEM_PIANO, [{"type": "text", "text": "\n".join(richiesta)}], schemas.PIANO, effort="high", max_tokens=128000, operazione="programma lavori")
 
 
 # ---------------------------------------------------------------------------
@@ -293,4 +315,4 @@ italiano, in modo breve e concreto."""
 def rispondi(domanda: str, estratti: list[dict]) -> str:
     righe = [f"[{e['filename']}, p. {e['pagina']}]\n{e['testo']}" for e in estratti]
     testo = "Estratti dei documenti:\n\n" + "\n\n---\n\n".join(righe) + f"\n\nDomanda: {domanda}"
-    return _call(SYSTEM_DOMANDE, [{"type": "text", "text": testo}], "low", 16000)
+    return _call(SYSTEM_DOMANDE, [{"type": "text", "text": testo}], "low", 16000, operazione="domanda")
