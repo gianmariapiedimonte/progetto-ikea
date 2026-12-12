@@ -181,3 +181,24 @@ def test_spesa_e_limite(client):
     with pytest.raises(ai.AIError, match="Limite di spesa"):
         ai._call("sistema", [{"type": "text", "text": "ciao"}], "low", 100)
     db.run("DELETE FROM spesa_ai")
+
+
+def test_spesa_railway(client, monkeypatch):
+    from app import railway_spesa
+
+    railway_spesa._cache["dati"] = None
+    monkeypatch.delenv("RAILWAY_API_TOKEN", raising=False)
+    assert client.get("/api/spesa").json()["railway"]["disponibile"] is False
+
+    railway_spesa._cache["dati"] = None
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "token-finto")
+    monkeypatch.setenv("RAILWAY_PROJECT_ID", "progetto-finto")
+    risposta = {"data": {"project": {"workspace": {"plan": "TRIAL", "customer": {
+        "currentUsage": 0.1, "creditBalance": 5, "isTrialing": True, "trialDaysRemaining": 28,
+        "billingPeriod": {"start": "2026-12-10T10:28:31Z", "end": "2026-12-31T23:59:59Z"},
+        "usageLimit": None}}}}}
+    monkeypatch.setattr(railway_spesa, "_chiedi", lambda token, pid: risposta)
+    r = client.get("/api/spesa").json()["railway"]
+    assert r == {"disponibile": True, "piano": "trial", "in_prova": True, "giorni_prova": 28, "usato_usd": 0.1,
+                 "credito_residuo_usd": 4.9, "fine_periodo": "2026-12-31", "limite_usd": None}
+    railway_spesa._cache["dati"] = None

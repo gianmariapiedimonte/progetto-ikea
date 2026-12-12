@@ -44,6 +44,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   padding: var(--space-2) var(--space-6) var(--space-2) 112px; background: var(--card); border-top: .8px solid var(--line);
   font-size: 13px; color: var(--text-2); }
 .spesa-bar:empty { display: none; }
+.spesa-sep { width: 1px; height: 16px; background: var(--line-strong); }
 .spesa-bar b { color: var(--graphite); }
 .spesa-meter { width: 160px; height: 6px; border-radius: var(--radius-pill); background: var(--soft); overflow: hidden; }
 .spesa-meter > span { display: block; height: 100%; background: var(--success); border-radius: inherit; }

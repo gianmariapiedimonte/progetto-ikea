@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
 from pydantic import BaseModel, Field
 
-from . import ai, config, db, docs, embeddings, exporters, jobs, scheduler, spesa
+from . import ai, config, db, docs, embeddings, exporters, jobs, railway_spesa, scheduler, spesa
 from .db import Jsonb
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -121,7 +121,13 @@ def me(request: Request):
 
 @app.get("/api/spesa")
 def stato_spesa():
-    return {**spesa.stato(), "fornitore": config.AI_PROVIDER, "modello": config.ai_model()}
+    return {
+        **spesa.stato(),
+        "fornitore": config.AI_PROVIDER,
+        "modello": config.ai_model(),
+        "cambio_usd_eur": spesa.CAMBIO_USD_EUR,
+        "railway": railway_spesa.stato(),
+    }
 
 
 @app.get("/api/health")

@@ -153,8 +153,18 @@ async function aggiornaSpesa() {
     bar.className = `spesa-bar no-print ${livello}`;
     bar.innerHTML = String(html`<span>Spesa AI di ${s.mese}: <b>${euro(s.speso_eur)}</b> su ${euro(s.limite_eur)}</span>
       <span class="spesa-meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${s.percentuale}" aria-label="Spesa sul limite"><span style="width:${s.percentuale}%"></span></span>
-      <span class="caption">${s.superato ? "Limite raggiunto: l'AI è ferma fino al mese prossimo" : "stima calcolata dall'app"}</span>`);
+      <span class="caption">${s.superato ? "Limite raggiunto: l'AI è ferma fino al mese prossimo" : "stima calcolata dall'app"}</span>
+      <span class="spesa-sep" aria-hidden="true"></span>
+      ${railwayInfo(s.railway, s.cambio_usd_eur)}`);
   } catch { bar.textContent = ""; }
+}
+function railwayInfo(r, cambio) {
+  if (!r || !r.disponibile) return html`<span>Railway: <span class="caption">${r ? r.motivo : "non disponibile"}</span></span>`;
+  const eur = (usd) => euro(usd * cambio);
+  const extra = r.in_prova
+    ? html` · credito di prova residuo <b>${eur(r.credito_residuo_usd)}</b>${r.giorni_prova != null ? ` (${r.giorni_prova} giorni)` : ""}`
+    : r.limite_usd ? html` su limite ${eur(r.limite_usd)}` : "";
+  return html`<span>Railway: <b>${eur(r.usato_usd)}</b> nel periodo${extra}</span>`;
 }
 setInterval(() => { if (state.me && state.me.autenticato) aggiornaSpesa(); }, 30000);
 
