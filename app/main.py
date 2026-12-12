@@ -69,6 +69,9 @@ async def protezione(request: Request, call_next):
         if not _autenticato(request):
             return JSONResponse({"detail": "Accesso richiesto."}, status_code=401)
     response = await call_next(request)
+    if path.startswith("/static/"):
+        # Il browser ricontrolla sempre i file dell'interfaccia: dopo un aggiornamento usa subito quelli nuovi.
+        response.headers["Cache-Control"] = "no-cache"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "same-origin"
     return response
