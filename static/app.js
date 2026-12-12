@@ -196,7 +196,7 @@ async function renderHome(main) {
     <div class="eyebrow">${oggi()}</div>
     <h1 class="greeting">Le tue <b>commesse</b></h1>
     <p class="muted" style="margin:0 0 var(--space-6)">Carica contratto, CME, capitolato e tavole: Claude li legge e costruisce il programma lavori.</p>
-    ${!state.me.ai ? html`<div class="note warn" style="margin-bottom:var(--space-5)">${raw(I.alert)}<div>La chiave <b>ANTHROPIC_API_KEY</b> non è impostata su Railway: puoi caricare i documenti, ma l'analisi partirà solo dopo averla aggiunta.</div></div>` : ""}
+    ${!state.me.ai ? html`<div class="note warn" style="margin-bottom:var(--space-5)">${raw(I.alert)}<div>La chiave <b>${state.me.chiave_ai || "API"}</b> non è impostata su Railway: puoi caricare i documenti, ma l'analisi partirà solo dopo averla aggiunta.</div></div>` : ""}
     ${commesse.length
       ? html`<div class="grid-3">${commesse.map(cardCommessa)}</div>`
       : html`<div class="card empty"><div class="heading-md">Nessuna commessa, per ora</div><p>Crea la prima commessa e carica i suoi documenti.</p>
@@ -573,7 +573,7 @@ function sezioneProgramma(sec, ctx) {
         ${formParametri(ultimo ? ultimo.parametri : {})}
         <label class="field"><span>Indicazioni per Claude (facoltative)</span><textarea class="input" name="note" placeholder="Es. disponibili 2 squadre di carpentieri; la gru arriva dalla 3ª settimana; il getto dei solai si fa solo il martedì">${ultimo ? ultimo.parametri.note || "" : ""}</textarea></label>
         <div><button class="btn btn-primary" type="submit" ${!analizzati.length || !state.me.ai ? "disabled" : ""}>${raw(I.spark)} Genera programma</button></div>
-        ${!state.me.ai ? html`<div class="caption">Serve la chiave ANTHROPIC_API_KEY su Railway.</div>` : ""}
+        ${!state.me.ai ? html`<div class="caption">Serve la chiave ${state.me.chiave_ai || "API"} su Railway.</div>` : ""}
       </div></form>
       <div class="card"><div class="card-head"><h2 class="card-title">Come funziona</h2></div><ul class="plain">
         <li>Claude trasforma le voci di CME in lavorazioni di dettaglio, raggruppate per fasi.</li>

@@ -1,12 +1,15 @@
-"""Chiamate a Claude: lettura dei documenti, generazione del programma lavori, domande."""
+"""Chiamate all'AI (OpenAI oppure Claude): lettura dei documenti, programma lavori, domande.
+
+Il fornitore si sceglie con le variabili d'ambiente (vedi config.AI_PROVIDER).
+I blocchi di contenuto arrivano nel formato di docs.py (text / document / image)
+e vengono convertiti per il fornitore in uso.
+"""
 
 import json
 import logging
 
-import anthropic
-
 from . import schemas
-from .config import CLAUDE_MODEL
+from .config import AI_PROVIDER, CLAUDE_MODEL, OPENAI_API_KEY, OPENAI_MODEL
 
 log = logging.getLogger("ai")
 
@@ -17,24 +20,114 @@ class AIError(Exception):
     """Errore da mostrare all'utente così com'è."""
 
 
-_client: anthropic.Anthropic | None = None
+# ---------------------------------------------------------------------------
+# OpenAI
+
+_openai = None
 
 
-def client() -> anthropic.Anthropic:
-    global _client
-    if _client is None:
-        _client = anthropic.Anthropic(timeout=1800, max_retries=3)
-    return _client
+def _openai_client():
+    global _openai
+    if _openai is None:
+        import openai
+
+        _openai = openai.OpenAI(api_key=OPENAI_API_KEY, timeout=1800, max_retries=3)
+    return _openai
+
+
+def _openai_content(content: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for b in content:
+        if b["type"] == "text":
+            out.append({"type": "input_text", "text": b["text"]})
+        elif b["type"] == "document":
+            src = b["source"]
+            nome = b.get("title") or "documento"
+            if not nome.lower().endswith(".pdf"):
+                nome += ".pdf"
+            out.append({"type": "input_file", "filename": nome, "file_data": f"data:{src['media_type']};base64,{src['data']}"})
+        elif b["type"] == "image":
+            src = b["source"]
+            out.append({"type": "input_image", "detail": "high", "image_url": f"data:{src['media_type']};base64,{src['data']}"})
+        else:
+            raise ValueError(f"Blocco non supportato: {b['type']}")
+    return out
+
+
+def _openai_call(system: str, content: list[dict], effort: str, max_tokens: int, schema: dict | None) -> str:
+    import openai
+
+    kwargs: dict = {
+        "model": OPENAI_MODEL,
+        "instructions": system,
+        "input": [{"role": "user", "content": _openai_content(content)}],
+        "max_output_tokens": max_tokens,
+        "reasoning": {"effort": effort},
+        "store": False,
+    }
+    if schema is not None:
+        kwargs["text"] = {"format": {"type": "json_schema", "name": "risposta", "schema": schema, "strict": True}}
+    try:
+        with _openai_client().responses.stream(**kwargs) as stream:
+            resp = stream.get_final_response()
+    except openai.AuthenticationError as e:
+        log.warning("OpenAI: autenticazione fallita: %s", e)
+        raise AIError("Chiave OPENAI_API_KEY non valida o revocata.") from e
+    except openai.RateLimitError as e:
+        log.warning("OpenAI: limite o credito: %s", e)
+        if "quota" in str(e).lower():
+            raise AIError("Credito OpenAI esaurito: aggiungi credito su platform.openai.com → Billing.") from e
+        raise AIError("Limite di richieste raggiunto sull'account OpenAI. Riprova tra qualche minuto.") from e
+    except openai.APIStatusError as e:
+        log.warning("OpenAI: errore %s: %s", e.status_code, e)
+        raise AIError(f"Errore dall'API di OpenAI ({e.status_code}): {e.message}") from e
+    except openai.APIConnectionError as e:
+        log.warning("OpenAI: connessione non riuscita: %s", e)
+        raise AIError("Impossibile raggiungere l'API di OpenAI. Riprova più tardi.") from e
+
+    for item in resp.output or []:
+        for c in getattr(item, "content", None) or []:
+            if getattr(c, "type", "") == "refusal":
+                raise AIError("L'AI ha rifiutato la richiesta. Controlla il contenuto del documento.")
+    if resp.status == "incomplete":
+        motivo = resp.incomplete_details.reason if resp.incomplete_details else ""
+        if motivo == "max_output_tokens":
+            raise AIError("La risposta ha superato la lunghezza massima. Prova a dividere il documento in file più piccoli.")
+        if motivo == "content_filter":
+            raise AIError("L'AI ha bloccato la risposta per i filtri di contenuto.")
+        raise AIError(f"Risposta incompleta dall'AI ({motivo or 'motivo sconosciuto'}). Riprova.")
+    if resp.status == "failed":
+        msg = resp.error.message if resp.error else "errore sconosciuto"
+        log.warning("OpenAI: risposta fallita: %s", msg)
+        raise AIError(f"L'AI non è riuscita a completare la richiesta: {msg}")
+    return resp.output_text
+
+
+# ---------------------------------------------------------------------------
+# Claude (Anthropic)
+
+_anthropic = None
+
+
+def _anthropic_client():
+    global _anthropic
+    if _anthropic is None:
+        import anthropic
+
+        _anthropic = anthropic.Anthropic(timeout=1800, max_retries=3)
+    return _anthropic
 
 
 def _stream(**kwargs):
-    with client().beta.messages.stream(**kwargs) as stream:
+    with _anthropic_client().beta.messages.stream(**kwargs) as stream:
         return stream.get_final_message()
 
 
 def _final_message(**kwargs):
     """Chiama Claude in streaming; se un rifiuto di sicurezza blocca la richiesta, il server
     la rilancia su un modello di riserva (fallbacks="default")."""
+    import anthropic
+
     try:
         return _stream(betas=[FALLBACK_BETA], fallbacks="default", **kwargs)
     except anthropic.BadRequestError as e:
@@ -45,39 +138,52 @@ def _final_message(**kwargs):
         raise
 
 
-def _check(msg) -> None:
-    if msg.stop_reason == "refusal":
-        raise AIError("Claude ha rifiutato la richiesta per motivi di sicurezza. Controlla il contenuto del documento.")
-    if msg.stop_reason == "max_tokens":
-        raise AIError("La risposta ha superato la lunghezza massima. Prova a dividere il documento in file più piccoli.")
+def _claude_call(system: str, content, effort: str, max_tokens: int, schema: dict | None) -> str:
+    import anthropic
 
-
-def _text(msg) -> str:
-    return "".join(b.text for b in msg.content if b.type == "text")
-
-
-def structured(system: str, content: list[dict], schema: dict, effort: str = "high", max_tokens: int = 64000) -> dict:
+    output_config: dict = {"effort": effort}
+    if schema is not None:
+        output_config["format"] = {"type": "json_schema", "schema": schema}
     try:
         msg = _final_message(
             model=CLAUDE_MODEL,
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": content}],
-            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+            output_config=output_config,
         )
     except anthropic.AuthenticationError as e:
         raise AIError("Chiave ANTHROPIC_API_KEY non valida o mancante.") from e
     except anthropic.RateLimitError as e:
         raise AIError("Limite di richieste raggiunto sull'account Anthropic. Riprova tra qualche minuto.") from e
     except anthropic.APIStatusError as e:
+        log.warning("Claude: errore %s: %s", e.status_code, e)
         raise AIError(f"Errore dall'API di Claude ({e.status_code}): {e.message}") from e
     except anthropic.APIConnectionError as e:
         raise AIError("Impossibile raggiungere l'API di Claude. Riprova più tardi.") from e
-    _check(msg)
+    if msg.stop_reason == "refusal":
+        raise AIError("Claude ha rifiutato la richiesta per motivi di sicurezza. Controlla il contenuto del documento.")
+    if msg.stop_reason == "max_tokens":
+        raise AIError("La risposta ha superato la lunghezza massima. Prova a dividere il documento in file più piccoli.")
+    return "".join(b.text for b in msg.content if b.type == "text")
+
+
+# ---------------------------------------------------------------------------
+# Interfaccia comune
+
+
+def _call(system: str, content, effort: str, max_tokens: int, schema: dict | None = None) -> str:
+    if AI_PROVIDER == "openai":
+        return _openai_call(system, content, effort, max_tokens, schema)
+    return _claude_call(system, content, effort, max_tokens, schema)
+
+
+def structured(system: str, content: list[dict], schema: dict, effort: str = "high", max_tokens: int = 64000) -> dict:
+    testo = _call(system, content, effort, max_tokens, schema)
     try:
-        return json.loads(_text(msg))
+        return json.loads(testo)
     except json.JSONDecodeError as e:
-        raise AIError("Risposta di Claude non leggibile. Riprova l'analisi.") from e
+        raise AIError("Risposta dell'AI non leggibile. Riprova l'analisi.") from e
 
 
 # ---------------------------------------------------------------------------
@@ -187,15 +293,4 @@ italiano, in modo breve e concreto."""
 def rispondi(domanda: str, estratti: list[dict]) -> str:
     righe = [f"[{e['filename']}, p. {e['pagina']}]\n{e['testo']}" for e in estratti]
     testo = "Estratti dei documenti:\n\n" + "\n\n---\n\n".join(righe) + f"\n\nDomanda: {domanda}"
-    try:
-        msg = _final_message(
-            model=CLAUDE_MODEL,
-            max_tokens=16000,
-            system=SYSTEM_DOMANDE,
-            messages=[{"role": "user", "content": testo}],
-            output_config={"effort": "low"},
-        )
-    except anthropic.APIError as e:
-        raise AIError(f"Errore dall'API di Claude: {e}") from e
-    _check(msg)
-    return _text(msg)
+    return _call(SYSTEM_DOMANDE, [{"type": "text", "text": testo}], "low", 16000)

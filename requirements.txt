@@ -4,6 +4,7 @@ python-multipart==0.0.34
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
 anthropic==2.20.0
+openai==3.68.0
 voyageai==0.6.1
 pymupdf==2.2
 openpyxl==3.1.5

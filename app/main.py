@@ -111,7 +111,8 @@ def me(request: Request):
         "autenticato": bool(config.APP_PASSWORD) and _autenticato(request),
         "ai": config.ai_configured(),
         "embeddings": embeddings.enabled(),
-        "modello": config.CLAUDE_MODEL,
+        "modello": config.ai_model(),
+        "chiave_ai": config.ai_key_name(),
     }
 
 
@@ -241,7 +242,7 @@ def leggi_documento(did: int):
 def analizza(did: int):
     d = _documento(did)
     if not config.ai_configured():
-        raise HTTPException(503, "Chiave ANTHROPIC_API_KEY non impostata su Railway.")
+        raise HTTPException(503, f"Chiave {config.ai_key_name()} non impostata su Railway.")
     if d["stato"] == "in_analisi":
         raise HTTPException(409, "Analisi già in corso.")
     db.run("UPDATE documenti SET stato='in_analisi', errore='', updated_at=now() WHERE id=%s", (did,))
@@ -295,7 +296,7 @@ def _parametri_json(p: Parametri) -> dict:
 def genera(cid: int, body: Parametri):
     _commessa(cid)
     if not config.ai_configured():
-        raise HTTPException(503, "Chiave ANTHROPIC_API_KEY non impostata su Railway.")
+        raise HTTPException(503, f"Chiave {config.ai_key_name()} non impostata su Railway.")
     analizzati = db.one("SELECT count(*) AS n FROM documenti WHERE commessa_id=%s AND stato='analizzato'", (cid,))["n"]
     if not analizzati:
         raise HTTPException(400, "Prima carica e analizza almeno un documento (contratto e CME).")
@@ -512,7 +513,7 @@ def cerca(cid: int, testo: str, limite: int = 12) -> list[dict]:
 def domanda(cid: int, body: Domanda):
     _commessa(cid)
     if not config.ai_configured():
-        raise HTTPException(503, "Chiave ANTHROPIC_API_KEY non impostata su Railway.")
+        raise HTTPException(503, f"Chiave {config.ai_key_name()} non impostata su Railway.")
     estratti = cerca(cid, body.domanda)
     if not estratti:
         return {"risposta": "Non ho trovato nei documenti caricati nulla di collegato a questa domanda. Prova con altre parole.", "fonti": []}

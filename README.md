@@ -27,7 +27,7 @@ Il programma generato è una bozza ragionata: va verificato dal tecnico responsa
 
 - **Backend:** Python 3.13 e FastAPI (`app/`). Le analisi e le generazioni girano in background e lo stato è salvato nel database.
 - **Database:** PostgreSQL con l'estensione `pgvector`. Contiene commesse, documenti (file inclusi), frammenti di testo per la ricerca e programmi.
-- **AI:** Claude (`claude-opus-5-5`) tramite l'SDK ufficiale `anthropic`, con risposte in JSON strutturato (`app/schemas.py`). Se un rifiuto di sicurezza blocca una richiesta, questa viene rilanciata su un modello di riserva (fallback lato server).
+- **AI:** OpenAI (`gpt-5.5`, SDK `openai`, Responses API) se è impostata `OPENAI_API_KEY`, altrimenti Claude (`claude-opus-5-5`, SDK `anthropic`). In entrambi i casi le risposte sono in JSON strutturato (`app/schemas.py`).
 - **Frontend:** HTML, CSS e JavaScript senza dipendenze (`static/`), con i token del design system Almacis.
 
 | File | Ruolo |
@@ -46,8 +46,11 @@ Il programma generato è una bozza ragionata: va verificato dal tecnico responsa
 | `DATABASE_URL` | sì | Su Railway: `${{Postgres.DATABASE_URL}}` |
 | `APP_PASSWORD` | sì | Password di accesso all'app. Senza, l'app resta bloccata |
 | `SECRET_KEY` | consigliata | Firma i cookie di sessione (stringa casuale lunga) |
-| `ANTHROPIC_API_KEY` | sì, per l'AI | Chiave API di Anthropic (console.anthropic.com) |
-| `VOYAGE_API_KEY` | no | Attiva la ricerca semantica con gli embedding Voyage AI |
+| `OPENAI_API_KEY` | sì, per l'AI (una delle due) | Chiave API di OpenAI (platform.openai.com). Se c'è, l'app usa OpenAI per l'AI e per la ricerca semantica |
+| `ANTHROPIC_API_KEY` | sì, per l'AI (una delle due) | Chiave API di Anthropic (console.anthropic.com), usata se manca `OPENAI_API_KEY` |
+| `AI_PROVIDER` | no | `openai` o `anthropic`, per scegliere il fornitore quando ci sono entrambe le chiavi |
+| `OPENAI_MODEL` | no | Predefinito `gpt-5.5` |
+| `VOYAGE_API_KEY` | no | Ricerca semantica con Voyage AI, usata solo se manca `OPENAI_API_KEY` |
 | `CLAUDE_MODEL` | no | Predefinito `claude-opus-5-5` |
 | `MAX_UPLOAD_MB` | no | Limite per file, predefinito 150 |
 
