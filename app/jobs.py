@@ -126,7 +126,7 @@ def _riassumi_cme(estratto: dict) -> dict:
     }
 
 
-def contesto_commessa(commessa_id: int) -> tuple[str, dict | None]:
+def contesto_commessa(commessa_id: int, senza: tuple[str, ...] = ()) -> tuple[str, dict | None]:
     righe = db.all_(
         "SELECT tipo, filename, estratto FROM documenti WHERE commessa_id=%s AND stato='analizzato' ORDER BY tipo, id",
         (commessa_id,),
@@ -138,6 +138,8 @@ def contesto_commessa(commessa_id: int) -> tuple[str, dict | None]:
         estratto = r["estratto"] or {}
         if r["tipo"] == "contratto" and contratto is None:
             contratto = estratto
+        if r["tipo"] in senza:
+            continue
         dati = _riassumi_cme(estratto) if r["tipo"] == "cme" else estratto
         out["documenti"].append({"tipo": r["tipo"], "file": r["filename"], "dati": dati})
     return json.dumps(out, ensure_ascii=False), contratto

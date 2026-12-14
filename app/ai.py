@@ -304,6 +304,30 @@ def genera_piano(contesto: str, parametri: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Scheda di una lavorazione
+
+SYSTEM_SCHEDA = """Sei un direttore tecnico di cantiere italiano. Scrivi la scheda operativa di una \
+lavorazione del cronoprogramma: i passi di esecuzione, i controlli, i DPI, gli errori da evitare, \
+la squadra e il rischio principale per il PM.
+
+Regole:
+- Usa i dati della lavorazione e gli estratti dei documenti forniti (capitolato, tavole, CME). \
+Se una prescrizione viene da un documento, citalo nei riferimenti.
+- Scrivi frasi brevi e concrete, in italiano. Il testo per l'operaio è semplice e pratico; \
+quello per l'assistente tecnico indica tolleranze e verifiche.
+- Non inventare valori di progetto: se mancano, dai indicazioni generali di buona tecnica."""
+
+
+def scheda_lavorazione(attivita: dict, contesto: str) -> dict:
+    testo = (
+        "Lavorazione (JSON):\n" + json.dumps(attivita, ensure_ascii=False, indent=1)
+        + "\n\nEstratti dei documenti della commessa (JSON):\n" + contesto
+        + "\n\nScrivi la scheda operativa della lavorazione."
+    )
+    return structured(SYSTEM_SCHEDA, [{"type": "text", "text": testo}], schemas.SCHEDA, effort="low", max_tokens=16000, operazione="scheda lavorazione")
+
+
+# ---------------------------------------------------------------------------
 # Domande sui documenti
 
 SYSTEM_DOMANDE = """Sei l'assistente tecnico di una commessa edile. Rispondi alle domande usando solo \

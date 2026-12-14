@@ -47,6 +47,20 @@ CONTRATTO = O(
     durata_giorni=I("Durata contrattuale in giorni; 0 se non indicata"),
     tipo_giorni=E(["naturali_consecutivi", "lavorativi", "non_specificato"]),
     data_ultimazione=S("AAAA-MM-GG oppure stringa vuota"),
+    rif_importo=S("Dove si trova l'importo, es. «Art. 3 · pag. 4»; stringa vuota se non indicato"),
+    rif_durata=S("Dove si trova la durata, es. «Art. 14 · pag. 11»; stringa vuota se non indicato"),
+    oneri_sicurezza=N("Oneri della sicurezza in euro; 0 se non indicati"),
+    ribasso_percentuale=N("Ribasso d'asta in percentuale, es. 12.35; 0 se non indicato"),
+    anticipazione_percentuale=N("Anticipazione del prezzo in percentuale; 0 se non indicata"),
+    importo_sal=N("Importo al raggiungimento del quale si emette un SAL, in euro; 0 se non indicato"),
+    sal_descrizione=S("Altra cadenza dei SAL se non è un importo (es. «ogni 2 mesi»); stringa vuota altrimenti"),
+    collaudo_entro=S("Termine per il collaudo, es. «6 mesi»; stringa vuota se non indicato"),
+    penale_giornaliera_permille=N("Penale per ogni giorno di ritardo in per mille dell'importo, es. 1; 0 se non indicata"),
+    penale_giornaliera_euro=N("Penale per ogni giorno di ritardo in euro, se indicata o calcolabile; 0 altrimenti"),
+    penale_tetto_percentuale=N("Tetto massimo delle penali in percentuale dell'importo; 0 se non indicato"),
+    rif_penale=S("Dove si trova la penale, es. «Art. 18 · pag. 14»; stringa vuota se non indicato"),
+    penali_intermedie=S("Penale sulle scadenze intermedie, es. «Sì, 0,5‰»; stringa vuota se non prevista"),
+    risoluzione=S("Condizioni di risoluzione del contratto per ritardo; stringa vuota se non indicate"),
     scadenze=A(
         O(
             descrizione=S(),
@@ -149,4 +163,22 @@ PIANO = O(
             descrizione=S(),
         )
     ),
+)
+
+
+SCHEDA = O(
+    passi=A(
+        O(
+            titolo=S("Titolo breve del passo"),
+            operaio=S("Cosa fare, in parole semplici, per chi esegue in cantiere"),
+            tecnico=S("Per l'assistente tecnico: tolleranze, misure e verifiche del passo"),
+        ),
+        "Da 4 a 7 passi nell'ordine di esecuzione",
+    ),
+    controlli=A(S(), "Controlli da fare durante e a fine lavorazione"),
+    dpi=A(S(), "Dispositivi di protezione individuale necessari"),
+    errori=A(S(), "Errori frequenti da evitare o punti critici da presidiare"),
+    squadra=A(O(ruolo=S(), numero=I()), "Composizione della squadra per ruolo"),
+    rischio=S("Per il PM: il rischio principale per tempi o costi, in una frase"),
+    riferimenti=S("Documenti di riferimento: tavole, articoli di capitolato, voci di CME"),
 )

@@ -5,7 +5,7 @@ import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -276,6 +276,17 @@ def scarica_documento(did: int):
     )
 
 
+@app.patch("/api/documenti/{did}/estratto")
+def modifica_estratto(did: int, body: dict):
+    """Corregge o completa a mano i dati estratti (es. una scadenza aggiunta)."""
+    d = _documento(did, "id, estratto")
+    if d["estratto"] is None:
+        raise HTTPException(409, "Il documento non è ancora stato analizzato.")
+    estratto = {**d["estratto"], **body}
+    db.run("UPDATE documenti SET estratto=%s, updated_at=now() WHERE id=%s", (Jsonb(estratto), did))
+    return _documento(did, CAMPI_DOC + ", estratto")
+
+
 @app.delete("/api/documenti/{did}")
 def elimina_documento(did: int):
     _documento(did)
@@ -457,6 +468,89 @@ def modifica_parametri(pid: int, body: Parametri):
     prog["parametri"] = _parametri_json(body)
     db.run("UPDATE programmi SET parametri=%s WHERE id=%s", (Jsonb(prog["parametri"]), pid))
     return _salva_ricalcolato(prog, piano)
+
+
+# Scheda operativa di una lavorazione (generata da Claude e salvata)
+
+
+def _attivita(piano: dict, aid: str) -> dict:
+    a = next((x for x in piano.get("attivita", []) if x["id"] == aid), None)
+    if not a:
+        raise HTTPException(404, "Lavorazione non trovata.")
+    return a
+
+
+@app.get("/api/programmi/{pid}/schede/{aid}")
+def leggi_scheda(pid: int, aid: str):
+    _programma(pid)
+    r = db.one("SELECT scheda, updated_at FROM schede WHERE programma_id=%s AND attivita_id=%s", (pid, aid))
+    return r or {"scheda": None}
+
+
+@app.post("/api/programmi/{pid}/schede/{aid}")
+def genera_scheda(pid: int, aid: str):
+    prog, piano = _piano_pronto(pid)
+    a = _attivita(piano, aid)
+    if not config.ai_configured():
+        raise HTTPException(503, f"Chiave {config.ai_key_name()} non impostata su Railway.")
+    contesto, _ = jobs.contesto_commessa(prog["commessa_id"], senza=("cme",))
+    dati = {k: a.get(k) for k in ("id", "fase", "nome", "descrizione", "voci_cme", "quantita", "um", "resa_giornaliera",
+                                    "durata_giorni", "persone", "composizione_squadra", "mezzi", "materiali", "note")}
+    fase = next((f for f in piano.get("fasi", []) if f["codice"] == a.get("fase")), None)
+    dati["nome_fase"] = fase["nome"] if fase else ""
+    try:
+        scheda = ai.scheda_lavorazione(dati, contesto)
+    except ai.AIError as e:
+        raise HTTPException(502, str(e))
+    db.run(
+        "INSERT INTO schede (programma_id, attivita_id, scheda) VALUES (%s, %s, %s) "
+        "ON CONFLICT (programma_id, attivita_id) DO UPDATE SET scheda=EXCLUDED.scheda, updated_at=now()",
+        (pid, aid, Jsonb(scheda)),
+    )
+    return {"scheda": scheda}
+
+
+# Avanzamento: quantità eseguite giorno per giorno
+
+
+class AvanzamentoIn(BaseModel):
+    attivita_id: str = Field(min_length=1, max_length=40)
+    giorno: date
+    quantita: float | None = Field(default=None, ge=0)
+
+
+@app.get("/api/programmi/{pid}/avanzamento")
+def leggi_avanzamento(pid: int):
+    prog, piano = _piano_pronto(pid)
+    calc = piano.get("calcolo") or {}
+    inizio, fine = date.fromisoformat(calc["inizio"]), date.fromisoformat(calc["fine"])
+    oggi = date.today()
+    cal = scheduler.Calendario.da_parametri(prog["parametri"] or {}, range(inizio.year - 1, max(fine.year, oggi.year) + 2))
+    giorni, d = [], inizio
+    ultimo = max(fine, oggi) + timedelta(days=60)
+    while d <= ultimo:
+        if cal.lavorativo(d):
+            giorni.append(d.isoformat())
+        d += timedelta(days=1)
+    righe = db.all_(
+        "SELECT attivita_id, giorno, quantita FROM avanzamento WHERE programma_id=%s ORDER BY giorno", (pid,)
+    )
+    return {"giorni_lavorativi": giorni, "registrazioni": [{**r, "giorno": r["giorno"].isoformat()} for r in righe]}
+
+
+@app.put("/api/programmi/{pid}/avanzamento")
+def registra_avanzamento(pid: int, body: AvanzamentoIn):
+    _, piano = _piano_pronto(pid)
+    _attivita(piano, body.attivita_id)
+    if body.quantita is None:
+        db.run("DELETE FROM avanzamento WHERE programma_id=%s AND attivita_id=%s AND giorno=%s", (pid, body.attivita_id, body.giorno))
+    else:
+        db.run(
+            "INSERT INTO avanzamento (programma_id, attivita_id, giorno, quantita) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (programma_id, attivita_id, giorno) DO UPDATE SET quantita=EXCLUDED.quantita, updated_at=now()",
+            (pid, body.attivita_id, body.giorno, body.quantita),
+        )
+    return {"ok": True}
 
 
 def _nome_file(commessa: dict, ext: str) -> str:

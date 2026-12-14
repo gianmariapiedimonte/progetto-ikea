@@ -79,6 +79,23 @@ CREATE TABLE IF NOT EXISTS spesa_ai (
     costo_eur NUMERIC(12, 6) NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS spesa_ai_data_idx ON spesa_ai(created_at);
+
+CREATE TABLE IF NOT EXISTS schede (
+    programma_id INTEGER NOT NULL REFERENCES programmi(id) ON DELETE CASCADE,
+    attivita_id TEXT NOT NULL,
+    scheda JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (programma_id, attivita_id)
+);
+
+CREATE TABLE IF NOT EXISTS avanzamento (
+    programma_id INTEGER NOT NULL REFERENCES programmi(id) ON DELETE CASCADE,
+    attivita_id TEXT NOT NULL,
+    giorno DATE NOT NULL,
+    quantita DOUBLE PRECISION NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (programma_id, attivita_id, giorno)
+);
 """
 
 
