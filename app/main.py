@@ -142,6 +142,7 @@ def health():
 
 class CommessaIn(BaseModel):
     nome: str = Field(min_length=1, max_length=200)
+    numero: str = Field(default="", max_length=40)
     committente: str = ""
     luogo: str = ""
     note: str = ""
@@ -161,6 +162,7 @@ def lista_commesse():
         SELECT c.*,
           (SELECT count(*) FROM documenti d WHERE d.commessa_id=c.id) AS n_documenti,
           (SELECT count(*) FROM documenti d WHERE d.commessa_id=c.id AND d.stato='analizzato') AS n_analizzati,
+          EXISTS (SELECT 1 FROM documenti d WHERE d.commessa_id=c.id AND d.tipo='contratto') AS ha_contratto,
           (SELECT p.piano->'calcolo'->>'fine' FROM programmi p WHERE p.commessa_id=c.id AND p.stato='pronto'
              ORDER BY p.id DESC LIMIT 1) AS fine_prevista,
           (SELECT p.piano->'calcolo'->'scadenza_finale'->>'stato' FROM programmi p WHERE p.commessa_id=c.id AND p.stato='pronto'
@@ -173,8 +175,8 @@ def lista_commesse():
 @app.post("/api/commesse")
 def crea_commessa(body: CommessaIn):
     return db.one(
-        "INSERT INTO commesse (nome, committente, luogo, note) VALUES (%s, %s, %s, %s) RETURNING *",
-        (body.nome.strip(), body.committente.strip(), body.luogo.strip(), body.note.strip()),
+        "INSERT INTO commesse (nome, numero, committente, luogo, note) VALUES (%s, %s, %s, %s, %s) RETURNING *",
+        (body.nome.strip(), body.numero.strip(), body.committente.strip(), body.luogo.strip(), body.note.strip()),
     )
 
 
@@ -187,8 +189,8 @@ def leggi_commessa(cid: int):
 def modifica_commessa(cid: int, body: CommessaIn):
     _commessa(cid)
     return db.one(
-        "UPDATE commesse SET nome=%s, committente=%s, luogo=%s, note=%s WHERE id=%s RETURNING *",
-        (body.nome.strip(), body.committente.strip(), body.luogo.strip(), body.note.strip(), cid),
+        "UPDATE commesse SET nome=%s, numero=%s, committente=%s, luogo=%s, note=%s WHERE id=%s RETURNING *",
+        (body.nome.strip(), body.numero.strip(), body.committente.strip(), body.luogo.strip(), body.note.strip(), cid),
     )
 
 

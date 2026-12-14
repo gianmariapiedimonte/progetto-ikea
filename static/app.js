@@ -47,6 +47,8 @@ const I = {
   logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>',
   calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>',
+  building: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V8l7-4 7 4v13"/><path d="M9 21v-6h6v6"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>',
 };
 
@@ -101,6 +103,7 @@ const state = { me: null, poll: null, cache: {} };
 function route() {
   const h = location.hash.replace(/^#\/?/, "").split("/");
   if (h[0] === "c" && h[1]) return { view: "commessa", id: Number(h[1]), tab: h[2] || "documenti" };
+  if (h[0] === "apri") return { view: "apri", q: decodeURIComponent(h[1] || "") };
   return { view: "home" };
 }
 
@@ -124,7 +127,9 @@ async function render() {
   $("#logout").onclick = async () => { await api("POST", "/api/logout"); state.me.autenticato = false; render(); };
   aggiornaSpesa();
   const main = $("#view");
+  $("#side-new").onclick = () => editCommessa();
   if (r.view === "home") await renderHome(main);
+  else if (r.view === "apri") await renderApri(main, r);
   else await renderCommessa(main, r);
 }
 
@@ -132,7 +137,8 @@ function shell(r) {
   return html`<div class="shell">
     <nav class="sidebar" aria-label="Navigazione">
       <div class="logo" title="Cantiere AI">C</div>
-      <a class="side-btn ${r.view === "home" ? "active" : ""}" href="#/" title="Commesse" aria-label="Commesse">${raw(I.home)}</a>
+      <a class="side-btn ${r.view === "home" ? "active" : ""}" href="#/" title="Home" aria-label="Home">${raw(I.home)}</a>
+      <a class="side-btn ${r.view !== "home" ? "active" : ""}" href="#/apri" title="Commesse" aria-label="Commesse">${raw(I.building)}</a>
       <button class="side-btn" id="side-new" title="Nuova commessa" aria-label="Nuova commessa">${raw(I.plus)}</button>
       <div class="side-sep"></div>
       <button class="side-btn" id="logout" title="Esci" aria-label="Esci">${raw(I.logout)}</button>
@@ -210,42 +216,165 @@ function renderLogin(app) {
 }
 
 // ---------------------------------------------------------------------------
-// Home: elenco commesse
+// Home e apertura commessa
 
 function oggi() {
   const d = new Date();
   return `${GIORNI[d.getDay()]} ${d.getDate()} ${MESI_LUNGHI[d.getMonth()]}`;
 }
+function saluto() {
+  const h = new Date().getHours();
+  return h < 13 ? "Buongiorno" : h < 18 ? "Buon pomeriggio" : "Buonasera";
+}
+
+// Stato di preparazione di una commessa, dal contratto al Gantt
+function statoSetup(c) {
+  if (c.fine_prevista) return { cls: "ok", txt: "Gantt pronto" };
+  if (!c.ha_contratto) return { cls: "warn", txt: "Contratto da caricare" };
+  if (c.n_documenti > c.n_analizzati) return { cls: "info", txt: "Documenti da analizzare" };
+  return { cls: "info", txt: "Gantt da generare" };
+}
+const sigla = (c) => c.numero || `#${c.id}`;
+const oggetto = (c) => [c.nome, c.luogo].filter(Boolean).join(", ");
+
+function avvisoAI() {
+  return !state.me.ai ? html`<div class="note warn">${raw(I.alert)}<div>La chiave <b>${state.me.chiave_ai || "API"}</b> non è impostata su Railway: puoi caricare i documenti, ma l'analisi partirà solo dopo averla aggiunta.</div></div>` : "";
+}
+
+function barraCerca(valore = "") {
+  return html`<form class="search" id="cerca" role="search">${raw(I.search)}<input name="q" value="${valore}" aria-label="Cerca" placeholder="Cerca commesse per numero, oggetto o committente…"></form>`;
+}
+function collegaCerca() {
+  const f = $("#cerca");
+  if (f) f.onsubmit = (e) => { e.preventDefault(); location.hash = `#/apri/${encodeURIComponent(f.q.value.trim())}`; };
+}
 
 async function renderHome(main) {
   const commesse = await api("GET", "/api/commesse");
+  const recenti = commesse.slice(0, 3);
+  const scadenze = commesse.filter((c) => c.fine_prevista).sort((a, b) => a.fine_prevista.localeCompare(b.fine_prevista)).slice(0, 3);
+  const d = new Date(), lun = new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7));
+  const settimana = [0, 1, 2, 3, 4].map((i) => new Date(lun.getFullYear(), lun.getMonth(), lun.getDate() + i));
   main.innerHTML = String(html`
-    ${topbar(html`<span class="here">Commesse</span>`, html`<button class="btn btn-primary" id="new-commessa">${raw(I.plus)} Nuova commessa</button>`)}
+    ${topbar(html`<span>Cantiere AI</span><span>›</span><span class="here">Home</span>`, html`${barraCerca()}<button class="btn btn-primary" id="new-commessa">${raw(I.plus)} Nuovo</button>`)}
     <div class="eyebrow">${oggi()}</div>
-    <h1 class="greeting">Le tue <b>commesse</b></h1>
-    <p class="muted" style="margin:0 0 var(--space-6)">Carica contratto, CME, capitolato e tavole: Claude li legge e costruisce il programma lavori.</p>
-    ${!state.me.ai ? html`<div class="note warn" style="margin-bottom:var(--space-5)">${raw(I.alert)}<div>La chiave <b>${state.me.chiave_ai || "API"}</b> non è impostata su Railway: puoi caricare i documenti, ma l'analisi partirà solo dopo averla aggiunta.</div></div>` : ""}
-    ${commesse.length
-      ? html`<div class="grid-3">${commesse.map(cardCommessa)}</div>`
-      : html`<div class="card empty"><div class="heading-md">Nessuna commessa, per ora</div><p>Crea la prima commessa e carica i suoi documenti.</p>
-          <button class="btn" id="new-commessa-2">${raw(I.plus)} Crea una commessa</button></div>`}
+    <h1 class="greeting">${saluto()}, <b>bentornato</b></h1>
+    <div class="home-grid">
+      <div class="stack">
+        <article class="card top lavora">
+          <div class="card-head">
+            <div><div class="label">Commessa</div><h2 class="heading-md">Lavora su una commessa</h2></div>
+            <a href="#/apri">Tutte le commesse →</a>
+          </div>
+          <div class="lavora-row">
+            <a class="apri-tile" href="#/apri">
+              <span class="ic">${raw(I.building)}</span>
+              <span><b>Apri commessa</b><span>Inserisci il numero e vai alla scheda</span></span>
+            </a>
+            <div class="recenti">
+              <div class="label">Aperte di recente</div>
+              ${recenti.length ? recenti.map((c) => { const st = statoSetup(c); return html`<a class="recente" href="#/c/${c.id}"><span><b>${sigla(c)}</b> · ${oggetto(c)}</span><span class="st ${st.cls}">${st.txt}</span></a>`; })
+                : html`<p class="muted" style="margin:0">Nessuna commessa, per ora. Creane una dal tasto Nuovo.</p>`}
+            </div>
+          </div>
+        </article>
+        ${avvisoAI()}
+        <section class="dark">
+          <div class="row">
+            <div class="tabs" role="tablist" id="hk-tabs">${Object.keys(HOSHIN).map((k, i) => html`<button class="tab ${i ? "" : "on"}" role="tab" aria-selected="${!i}" data-k="${k}">${k}</button>`)}</div>
+            <span class="eyebrow glow">Hoshin Kanri 2026</span>
+          </div>
+          <p class="hk-text" id="hk-text">${HOSHIN["True North"]}</p>
+        </section>
+      </div>
+      <aside class="stack">
+        <article class="card top info">
+          <div class="card-head"><h2 class="card-title">Il mio calendario</h2></div>
+          <div class="week">${settimana.map((g) => html`<span>${GIORNI[g.getDay()].slice(0, 3).toUpperCase()}<b class="${g.toDateString() === d.toDateString() ? "on" : ""}">${g.getDate()}</b></span>`)}</div>
+          <div class="label" style="margin-bottom:var(--space-2)">Prossime fini lavori</div>
+          ${scadenze.length ? scadenze.map((c) => html`<a class="evento" href="#/c/${c.id}/programma"><b>${fmtD(c.fine_prevista)} · ${sigla(c)}</b><span>${c.nome}</span></a>`)
+            : html`<p class="muted" style="margin:0">Nessuna scadenza: genera il programma lavori di una commessa e la vedi qui.</p>`}
+        </article>
+        <article class="card top">
+          <div class="card-head"><h2 class="card-title">Da fare</h2></div>
+          ${(() => { const todo = commesse.filter((c) => !c.fine_prevista).slice(0, 4);
+            return todo.length ? html`<div class="todo">${todo.map((c) => { const st = statoSetup(c); return html`<a href="#/c/${c.id}"><span><b>${sigla(c)}</b> ${c.nome}</span><span class="tag ${st.cls}">${st.txt}</span></a>`; })}</div>`
+              : html`<p class="muted" style="margin:0">Niente in sospeso oggi. Bel lavoro.</p>`; })()}
+        </article>
+      </aside>
+    </div>
   `);
-  $$(".commessa-card").forEach((el) => (el.onclick = () => (location.hash = `#/c/${el.dataset.id}`)));
-  [$("#new-commessa"), $("#new-commessa-2"), $("#side-new")].forEach((b) => b && (b.onclick = () => editCommessa()));
+  collegaCerca();
+  $("#new-commessa").onclick = () => editCommessa();
+  const tabs = $("#hk-tabs");
+  tabs.onclick = (e) => {
+    const t = e.target.closest(".tab"); if (!t) return;
+    $$(".tab", tabs).forEach((x) => { x.classList.toggle("on", x === t); x.setAttribute("aria-selected", x === t); });
+    $("#hk-text").textContent = HOSHIN[t.dataset.k];
+  };
 }
 
-function cardCommessa(c) {
-  const esito = c.esito_scadenza === "ok" ? html`<span class="tag ok"><span class="dot"></span>Nei tempi</span>`
-    : c.esito_scadenza === "in_ritardo" ? html`<span class="tag err"><span class="dot"></span>Oltre la scadenza</span>` : "";
-  return html`<article class="card top commessa-card" data-id="${c.id}" tabindex="0">
-    <div class="card-head" style="margin:0"><h3 class="card-title">${c.nome}</h3><span style="color:var(--orange-strong)">Apri →</span></div>
-    <div class="muted">${[c.committente, c.luogo].filter(Boolean).join(" · ") || "Nessun committente indicato"}</div>
-    <div class="meta">
-      <span>${c.n_documenti} documenti · ${c.n_analizzati} analizzati</span>
-      ${c.fine_prevista ? html`<span>Fine prevista ${fmtDshort(c.fine_prevista)}</span>` : ""}
-    </div>
-    ${esito ? html`<div>${esito}</div>` : ""}
-  </article>`;
+const HOSHIN = {
+  "True North": "“Guidare la trasformazione delle costruzioni, delle infrastrutture e dell’energia, attraverso soluzioni innovative e digitali.”",
+  Vision: "Cantieri dove ogni lavorazione è programmata, tracciata e spiegata a chi la esegue.",
+  Mission: "Dare a tecnici e squadre gli strumenti per consegnare nei tempi, in sicurezza e con qualità.",
+  Valori: "Concretezza, sicurezza, trasparenza, miglioramento continuo.",
+};
+
+async function renderApri(main, r) {
+  const commesse = await api("GET", "/api/commesse");
+  main.innerHTML = String(html`
+    ${topbar(html`<a href="#/">Cantiere AI</a><span>›</span><a href="#/apri">Commesse</a><span>›</span><span class="here">Apri</span>`, html`<button class="btn btn-primary" id="new-commessa">${raw(I.plus)} Nuova commessa</button>`)}
+    <div class="eyebrow">Commesse</div>
+    <h1 class="greeting">Apri una <b>commessa</b></h1>
+    <div class="stack" style="margin-top:var(--space-5)">
+      <form class="card top apri-form" id="apri-form">
+        <label class="field"><span>Numero di commessa</span>
+          <div class="apri-input"><input class="input big" name="numero" id="numero" value="${r.q}" placeholder="Es. C-2026-041" autocomplete="off" autofocus>
+          <button class="btn btn-primary" type="submit">Apri commessa →</button></div>
+        </label>
+        <div id="esito" aria-live="polite"></div>
+      </form>
+      ${avvisoAI()}
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">Le mie commesse</h2><span class="caption">${commesse.length} ${commesse.length === 1 ? "attiva" : "attive"}</span></div>
+        <div id="elenco"></div>
+      </section>
+    </div>`);
+  $("#new-commessa").onclick = () => editCommessa();
+  const inp = $("#numero");
+  const norm = (x) => String(x || "").toLowerCase().replace(/\s+/g, "");
+  const trova = (q) => {
+    const n = norm(q);
+    if (!n) return { esatta: null, simili: commesse };
+    const esatta = commesse.find((c) => c.numero && norm(c.numero) === n) || null;
+    const simili = commesse.filter((c) => [c.numero, c.nome, c.committente, c.luogo].some((v) => norm(v).includes(n)));
+    return { esatta, simili };
+  };
+  const aggiorna = () => {
+    const q = inp.value.trim(), { esatta, simili } = trova(q);
+    const unica = esatta || (q && simili.length === 1 ? simili[0] : null);
+    $("#esito").innerHTML = String(!q ? "" : unica
+      ? html`<div class="trovata"><span class="tag ok"><span class="dot"></span>Trovata</span><div><b>${unica.nome}</b>${unica.luogo ? `, ${unica.luogo}` : ""}${unica.committente ? html` · Committente: ${unica.committente}` : ""}</div></div>`
+      : html`<div class="trovata no"><div>${simili.length ? `${simili.length} commesse corrispondono alla ricerca, scegli dall'elenco.` : "Il numero non esiste ancora?"}</div>
+          <button type="button" class="btn btn-soft" id="crea-numero">Crea una nuova commessa con questo numero →</button></div>`);
+    const crea = $("#crea-numero");
+    if (crea) crea.onclick = () => editCommessa(null, { numero: q });
+    $("#elenco").innerHTML = String(simili.length ? html`<div class="table-wrap"><table class="t elenco"><thead><tr><th>Numero</th><th>Oggetto</th><th>Committente</th><th>Fine lavori</th><th>Avanzamento setup</th></tr></thead><tbody>
+      ${simili.map((c) => { const st = statoSetup(c); return html`<tr data-id="${c.id}" tabindex="0"><td class="nowrap"><b>${sigla(c)}</b></td><td>${oggetto(c)}</td><td>${c.committente || "—"}</td><td class="nowrap">${fmtD(c.fine_prevista)}</td><td><span class="tag ${st.cls}">${st.txt}</span></td></tr>`; })}
+      </tbody></table></div>` : html`<p class="muted" style="margin:0">${commesse.length ? "Nessuna commessa corrisponde alla ricerca." : "Nessuna commessa, per ora. Crea la prima dal tasto Nuova commessa."}</p>`);
+    return unica;
+  };
+  inp.oninput = aggiorna;
+  $("#apri-form").onsubmit = (e) => {
+    e.preventDefault();
+    const c = aggiorna();
+    if (c) location.hash = `#/c/${c.id}`;
+    else if (inp.value.trim()) toast("Nessuna commessa con questo numero.", true);
+  };
+  $("#elenco").onclick = (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) location.hash = `#/c/${tr.dataset.id}`; };
+  $("#elenco").onkeydown = (e) => { const tr = e.target.closest("tr[data-id]"); if (tr && e.key === "Enter") location.hash = `#/c/${tr.dataset.id}`; };
+  aggiorna();
 }
 
 // ---------------------------------------------------------------------------
@@ -271,10 +400,11 @@ function drawer(title, body, foot, onMount) {
 function escClose(e) { if (e.key === "Escape") closeDrawer(); }
 function closeDrawer() { const d = $("#drawer"); d && d.remove(); document.removeEventListener("keydown", escClose); }
 
-function editCommessa(c) {
+function editCommessa(c, base = {}) {
   const nuovo = !c;
-  c = c || { nome: "", committente: "", luogo: "", note: "" };
+  c = c || { nome: "", numero: "", committente: "", luogo: "", note: "", ...base };
   drawer(nuovo ? "Nuova commessa" : "Modifica commessa", html`
+      <label class="field"><span>Numero di commessa</span><input class="input" name="numero" value="${c.numero || ""}" maxlength="40" placeholder="Es. C-2026-041"></label>
       <label class="field"><span>Nome commessa</span><input class="input" name="nome" value="${c.nome}" required maxlength="200" placeholder="Es. Nuova scuola primaria via Roma"></label>
       <label class="field"><span>Committente</span><input class="input" name="committente" value="${c.committente}"></label>
       <label class="field"><span>Luogo</span><input class="input" name="luogo" value="${c.luogo}"></label>
@@ -321,7 +451,7 @@ async function renderCommessa(main, r) {
       api("GET", `/api/commesse/${r.id}/programmi`),
     ]);
   } catch (e) {
-    main.innerHTML = String(html`${topbar(html`<a href="#/">Commesse</a>`)}<div class="card empty"><div class="heading-md">Commessa non trovata</div><a href="#/">Torna alle commesse →</a></div>`);
+    main.innerHTML = String(html`${topbar(html`<a href="#/apri">Commesse</a>`)}<div class="card empty"><div class="heading-md">Commessa non trovata</div><a href="#/apri">Torna alle commesse →</a></div>`);
     return;
   }
   const ultimo = programmi[0];
@@ -331,11 +461,10 @@ async function renderCommessa(main, r) {
   state.cache = ctx;
 
   main.innerHTML = String(html`
-    ${topbar(html`<a href="#/">Commesse</a><span>›</span><span class="here">${c.nome}</span>`, html`<button class="btn btn-soft" id="edit-commessa">Modifica dati</button>`)}
+    ${topbar(html`<a href="#/apri">Commesse</a><span>›</span><span class="here">${c.numero ? `${c.numero} · ` : ""}${c.nome}</span>`, html`<button class="btn btn-soft" id="edit-commessa">Modifica dati</button>`)}
     ${pannello(ctx)}
     <div id="section" style="margin-top:var(--space-5)"></div>`);
   $("#edit-commessa").onclick = () => editCommessa(c);
-  $("#side-new").onclick = () => editCommessa();
   $$(".tab[data-tab]").forEach((b) => (b.onclick = () => (location.hash = `#/c/${c.id}/${b.dataset.tab}`)));
   const sec = $("#section");
   if (r.tab === "dati") await sezioneDati(sec, ctx);
