@@ -4,6 +4,7 @@ Le durate e i ritardi sono in giorni lavorativi. Il calendario esclude domeniche
 nazionali italiane, facoltativamente i sabati e le chiusure (ferie).
 """
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from math import ceil
@@ -138,12 +139,26 @@ def calcola(piano: dict, parametri: dict, data_inizio: date, scadenza_finale: da
 
     ordine = _ordine_topologico(ids, preds)
 
+    # Calendario e vincoli "non prima del" (es. fondazioni che partono quando la zona è pronta).
+    anni = range(data_inizio.year - 1, data_inizio.year + 15)
+    cal = Calendario.da_parametri(parametri, anni)
+    inizio_lav = cal.aggiungi_lavorativi(data_inizio, 1)
+    minimi: dict[str, int] = {}
+    if any(a.get("inizio_minimo") for a in attivita):
+        calendario_lungo = cal.giorni_lavorativi(inizio_lav, 3000)
+        for a in attivita:
+            try:
+                d = date.fromisoformat(a.get("inizio_minimo") or "")
+            except ValueError:
+                continue
+            minimi[a["id"]] = bisect_left(calendario_lungo, d)
+
     # Passo in avanti (indici di giorno lavorativo, 0 = primo giorno del cantiere).
     es: dict[str, int] = {}
     ef: dict[str, int] = {}
     for i in ordine:
         d = per_id[i]["durata_giorni"]
-        s = 0
+        s = minimi.get(i, 0)
         for p in preds[i]:
             lag = p["ritardo_giorni"]
             if p["tipo"] == "SS":
@@ -179,14 +194,51 @@ def calcola(piano: dict, parametri: dict, data_inizio: date, scadenza_finale: da
         ls[i] = f - d + 1
 
     # Conversione in date.
-    anni = range(data_inizio.year - 1, data_inizio.year + 15)
-    cal = Calendario.da_parametri(parametri, anni)
-    inizio_lav = cal.aggiungi_lavorativi(data_inizio, 1)
     giorni = cal.giorni_lavorativi(inizio_lav, max(fine_progetto, max(lf.values())) + 1)
+
+    # Passo all'indietro con le scadenze contrattuali: per ogni attività la fine più tarda che
+    # rispetta ancora tutte le milestone e l'ultimazione, e quale scadenza la vincola.
+    lunghi = cal.giorni_lavorativi(inizio_lav, len(giorni) + 800)
+    def indice(d: date) -> int:
+        return bisect_right(lunghi, d) - 1
+    scad_own: dict[str, tuple[int, str]] = {}
+    def vincola(i: str, n: int, nome: str) -> None:
+        if i not in scad_own or n < scad_own[i][0]:
+            scad_own[i] = (n, nome)
+    for m in piano.get("milestones", []) or []:
+        try:
+            dm = date.fromisoformat(m.get("data") or "")
+        except ValueError:
+            continue
+        for x in m.get("attivita", []) or []:
+            if x in per_id:
+                vincola(x, indice(dm), m.get("nome") or "Milestone")
+    if scadenza_finale:
+        for i in ids:
+            vincola(i, indice(scadenza_finale), "Ultimazione lavori")
+    lf2: dict[str, tuple[int, str] | None] = {}
+    for i in reversed(ordine):
+        d = per_id[i]["durata_giorni"]
+        best = scad_own.get(i)
+        for s_id, p in succ[i]:
+            if lf2[s_id] is None:
+                continue
+            n, nome = lf2[s_id]
+            ls_s = n - per_id[s_id]["durata_giorni"] + 1
+            lag = p["ritardo_giorni"]
+            f = ls_s - lag + d - 1 if p["tipo"] == "SS" else n - lag if p["tipo"] == "FF" else ls_s - 1 - lag
+            if best is None or f < best[0]:
+                best = (f, nome)
+        lf2[i] = best
 
     for a in attivita:
         i = a["id"]
         a["predecessori"] = preds[i]
+        if lf2[i] is not None:
+            n, nome = lf2[i]
+            a["fine_entro"] = lunghi[n].isoformat() if 0 <= n < len(lunghi) else (inizio_lav - timedelta(days=1)).isoformat()
+            a["fine_entro_per"] = nome
+            a["margine_scadenze"] = n - ef[i]
         a["inizio"] = giorni[max(es[i], 0)].isoformat()
         a["fine"] = giorni[max(ef[i], 0)].isoformat()
         a["margine_giorni"] = lf[i] - ef[i]

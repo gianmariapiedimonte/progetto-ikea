@@ -1072,6 +1072,7 @@ function renderPiano(sec, ctx) {
       </div>
     </div>
     <section class="card top gantt-card"><div class="gantt" id="gantt"></div></section>
+    ${lavorazioniPlinti(piano).tutte.length || piano.plinti ? html`<section class="card top plinti" id="plinti"></section>` : ""}
     ${msLate.length || (calc.scadenza_finale && calc.scadenza_finale.stato === "in_ritardo") ? html`<div class="note err">${raw(I.alert)}<div><b>Il programma non rispetta tutte le scadenze del contratto.</b>
       ${calc.scadenza_finale && calc.scadenza_finale.stato === "in_ritardo" ? html` Fine prevista ${fmtD(calc.fine)}, ${-calc.scadenza_finale.margine_giorni} giorni oltre l'ultimazione contrattuale (${fmtD(calc.scadenza_finale.scadenza)}).` : ""}
       ${msLate.map((m) => html` «${m.nome}»: ${-m.margine_giorni} giorni di ritardo.`)} Aumenta le squadre o le sovrapposizioni sulle lavorazioni critiche.</div></div>` : ""}
@@ -1104,6 +1105,7 @@ function renderPiano(sec, ctx) {
   drawGantt($("#gantt"), piano, seleziona, attivitaScelta(prog).id);
   pannelloSel(c, prog);
   drawManodopera($("#mano"), calc.risorse);
+  pannelloPlinti(c, prog);
   $$("#zoom .chip").forEach((b) => (b.onclick = () => { localStorage.setItem("zoom", b.dataset.zoom); renderPiano(sec, ctx); }));
   $("#add-att").onclick = () => editAttivita(prog, null);
   $("#rigenera").onclick = () => rigenera(c, prog);
@@ -1155,6 +1157,510 @@ function editCalendario(prog) {
       await api("PUT", `/api/programmi/${prog.id}/parametri`, p);
       closeDrawer(); toast("Date ricalcolate."); render();
     })));
+}
+
+// --- Fondazioni a cadenza: plinti → attacchi → travi -------------------------------------------
+// Ogni fase lavora quello che la fase precedente ha finito, con le rese delle vostre squadre.
+// Plinti: magrone → armatura e armatubi → casseratura e getto → disarmo → rottura attacchi.
+// Travi (2 giorni prima che finisca una serie di plinti): scavo → magrone → ferri → casseri → getto → scasseratura.
+
+const FASI_PLINTI = [
+  { k: "M", nome: "Magrone", um: "plinti" },
+  { k: "A", nome: "Armatura e armatubi", um: "plinti" },
+  { k: "G", nome: "Casseratura e getto", um: "plinti" },
+  { k: "D", nome: "Disarmo", um: "plinti" },
+  { k: "R", nome: "Rottura attacchi", um: "attacchi" },
+];
+const FASI_TRAVI = [
+  { k: "TS", nome: "Scavo travi", um: "m" },
+  { k: "TM", nome: "Magrone travi", um: "m" },
+  { k: "TF", nome: "Ferri travi", um: "m" },
+  { k: "TC", nome: "Casseratura travi", um: "m" },
+  { k: "TG", nome: "Getto travi", um: "m" },
+  { k: "TD", nome: "Scasseratura travi", um: "m" },
+];
+const FASI_FOND = [...FASI_PLINTI, ...FASI_TRAVI];
+const plintiKey = (prog) => `plinti-${prog.id}`;
+const reLav = {
+  M: /magron/i, A: /armatur|ferr|gabbi/i, T: /armatub/i, C: /casser/i, G: /gett/i, D: /disarm|maturaz/i,
+};
+// Lavorazioni dei plinti e delle travi di fondazione nel Gantt generato da Claude
+function lavorazioniPlinti(piano) {
+  const pl = piano.attivita.filter((a) => /plint/i.test(a.nome) && !/scav|traccia/i.test(a.nome));
+  const fasiPl = new Set(pl.map((a) => a.fase));
+  const tr = piano.attivita.filter((a) => /trav/i.test(a.nome) && fasiPl.has(a.fase));
+  const trova = (re) => pl.filter((a) => re.test(a.nome) && !(re === reLav.A && reLav.T.test(a.nome)));
+  return { tutte: pl, travi: tr, M: trova(reLav.M), A: trova(reLav.A), T: pl.filter((a) => reLav.T.test(a.nome)), C: trova(reLav.C), G: trova(reLav.G), D: trova(reLav.D) };
+}
+
+// Rese: quello che fanno le vostre squadre di riferimento (rif_*). Operai e ferraioli sono un'unica
+// squadra che ogni giorno si divide tra plinti e travi; l'escavatorista è uno solo.
+const PLINTI_BASE = {
+  attacchi_plinto: 3.5, attacchi_giorno: 55, operai_motopicca: 1, rif_operai: 3, rif_ferraioli: 3, entro: "",
+  travi_ml_tot: 1380, margine_sicurezza: 5, trave_b: 40, trave_h: 40, magrone_b: 60, magrone_s: 10, anticipo_travi: 2,
+  scavo_ml: 130, ferri_ml: 100, rif_travi_ferraioli: 2,
+  casseri_ml: 80, magrone_mc: 10, getto_mc: 20, rif_travi_operai: 3, scassero_dopo: 1,
+};
+const MAX_FERRAIOLI = 3, MAX_OPERAI = 15;
+
+function parametriPlinti(prog) {
+  const salvati = prog.piano.plinti && prog.piano.plinti.parametri;
+  const locali = JSON.parse(localStorage.getItem(plintiKey(prog)) || "null");
+  if (locali || salvati) return { ...PLINTI_BASE, ...(locali || salvati) };
+  const lp = lavorazioniPlinti(prog.piano);
+  const rif = lp.M[0] || lp.tutte[0];
+  const tot = rif && /^(n|nr|cad|pz)/i.test(rif.um || "") ? Math.round(rif.quantita) : 0;
+  const tr = lp.travi.find((a) => /^m/i.test(a.um || "") && !/m[²³23]/.test(a.um || ""));
+  return { magrone_primo: 6, magrone: 3, armatura: 4.5, getto: 3, disarmo_dopo: 1, scorta: 5, squadra_operai: 3, squadra_ferraioli: 3, ...PLINTI_BASE,
+    ...(tr ? { travi_ml_tot: Math.round(tr.quantita) } : {}),
+    zone: [{ nome: "Tutti i plinti", n: tot || 50, dal: rif ? rif.inizio : prog.piano.calcolo.inizio }] };
+}
+
+// Rese per persona (plinti, attacchi) e per squadra di riferimento (travi), in unità al giorno
+function reseFond(p) {
+  const mcTrave = (p.trave_b / 100) * (p.trave_h / 100), mcMagrone = (p.magrone_b / 100) * (p.magrone_s / 100);
+  const ro = p.rif_operai || 1, rf = p.rif_ferraioli || 1, rto = p.rif_travi_operai || 1, rtf = p.rif_travi_ferraioli || 1;
+  return {
+    // per operaio / ferraiolo
+    M1: p.magrone_primo / ro, M: p.magrone / ro, A: p.armatura / rf, G: p.getto / ro, R: p.attacchi_giorno,
+    TS: p.scavo_ml,                                           // l'escavatorista è uno solo
+    TM: mcMagrone > 0 ? p.magrone_mc / mcMagrone / rto : 0,   // metri per operaio
+    TF: p.ferri_ml / rtf,                                     // metri per ferraiolo
+    TC: p.casseri_ml / rto,
+    TG: mcTrave > 0 ? p.getto_mc / mcTrave / rto : 0,
+    mcTrave,
+  };
+}
+const tondo = (x) => Math.round(x * 10) / 10;
+
+function simulaPlinti(p, giorni) {
+  const zone = p.zone.filter((z) => Number(z.n) > 0 && z.dal).map((z) => ({ ...z, n: Number(z.n) })).sort((a, b) => (a.dal < b.dal ? -1 : 1));
+  const tot = zone.reduce((s, z) => s + z.n, 0);
+  if (!tot) return null;
+  // metri di travi della serie: quelli indicati, altrimenti il totale diviso in proporzione ai plinti
+  const conMl = zone.some((z) => Number(z.ml) > 0);
+  zone.forEach((z) => (z.ml = conMl ? Number(z.ml) || 0 : (p.travi_ml_tot * z.n) / tot));
+  const i0 = giorni.findIndex((g) => g >= zone[0].dal);
+  if (i0 < 0) return null;
+  const r = reseFond(p);
+  const O = p.squadra_operai, F = Math.min(p.squadra_ferraioli, p._maxF || MAX_FERRAIOLI);
+  const totAtt = Math.round(tot * p.attacchi_plinto), totMl = zone.reduce((s, z) => s + z.ml, 0);
+  // le travi di una serie si liberano quando i suoi plinti sono armati (anticipo 2), gettati (1) o disarmati (0)
+  const soglia = p.anticipo_travi >= 2 ? "A" : p.anticipo_travi >= 1 ? "G" : "D";
+  const cumZ = []; zone.reduce((s, z) => (cumZ.push(s + z.n), s + z.n), 0);
+  const c = { M: 0, A: 0, G: 0, D: 0, R: 0, TS: 0, TM: 0, TF: 0, TC: 0, TG: 0, TD: 0 };
+  const resto = { M: 0, A: 0, G: 0 };                               // frazioni di plinto che passano al giorno dopo
+  const intero = (k, rate, max) => { const v = Math.max(0, Math.min(Math.floor(resto[k] + rate + 1e-9), max)); resto[k] = Math.min(0.999, Math.max(0, resto[k] + rate - v)); return v; };
+  const storiaG = [], storiaTG = [], out = [];
+  const eps = 0.01;
+  for (let k = 0; (c.D < tot || c.R < totAtt || c.TD < totMl - eps) && k < 900; k++) {
+    const g = giorni[i0 + k];
+    if (!g) break;
+    const ieri = { ...c };
+    const disp = Math.min(tot, zone.filter((z) => z.dal <= g).reduce((s, z) => s + z.n, 0));
+    // Travi prima: uno scavo aperto non si lascia aspettare
+    const lib = zone.reduce((s, z, i) => s + (ieri[soglia] >= cumZ[i] ? z.ml : 0), 0);
+    const ts = Math.max(0, Math.min(r.TS, lib - c.TS));
+    const magDisp = c.TS + ts - c.TM, casDisp = ieri.TF - c.TC, getDisp = ieri.TC + casDisp - c.TG;
+    const servonoO = Math.max(r.TM ? magDisp / r.TM : 0, r.TC ? casDisp / r.TC : 0, r.TG ? getDisp / r.TG : 0);
+    const Ot = Math.min(O, servonoO), Op = O - Ot;
+    const tm = Math.min(r.TM * Ot, magDisp);
+    const tc = Math.min(r.TC * Ot, casDisp);
+    const tg = Math.min(r.TG * Ot, c.TC + tc - c.TG);
+    const td = Math.max(0, (storiaTG[k - p.scassero_dopo] ?? 0) - c.TD);
+    const ferDisp = ieri.TM - c.TF;
+    const Ft = Math.min(F, r.TF ? ferDisp / r.TF : 0), Fp = F - Ft;
+    const tf = Math.min(r.TF * Ft, ferDisp);
+    // Plinti con gli operai e i ferraioli che restano
+    const d = k >= p.disarmo_dopo ? storiaG[k - p.disarmo_dopo] : 0;
+    const gT = intero("G", r.G * Op, ieri.A - c.G);
+    const aT = intero("A", r.A * Fp, ieri.M - c.A);
+    const mT = k === 0 ? Math.min(Math.round(r.M1 * Op), disp) : intero("M", r.M * Op, Math.max(0, Math.min(disp - c.M, c.A + aT + p.scorta - c.M)));
+    const pronti = Math.min(totAtt, Math.round(ieri.D * p.attacchi_plinto)) - c.R;
+    const resaR = r.R * p.operai_motopicca;
+    const rT = resaR > 0 && pronti > 0 && (pronti >= resaR || ieri.D >= tot) ? Math.min(resaR, pronti) : 0;
+    Object.assign(c, { M: c.M + mT, A: c.A + aT, G: c.G + gT, D: c.D + d, R: c.R + rT,
+      TS: c.TS + ts, TM: c.TM + tm, TF: c.TF + tf, TC: c.TC + tc, TG: c.TG + tg, TD: c.TD + td });
+    storiaG[k] = gT; storiaTG[k] = c.TG;
+    out.push({ g, M: mT, A: aT, G: gT, D: d, R: rT, TS: ts, TM: tm, TF: tf, TC: tc, TG: tg, TD: td, Ot, Ft, disp, cum: { ...c } });
+  }
+  const span = (k) => { const i = out.findIndex((x) => x[k] > eps); let j = -1; out.forEach((x, n) => { if (x[k] > eps) j = n; }); return i < 0 ? null : { da: i, a: j }; };
+  const fasi = Object.fromEntries(FASI_FOND.map((f) => [f.k, span(f.k)]));
+  const nPl = fasi.D ? fasi.D.a + 1 : out.length;
+  const attese = out.slice(0, nPl).filter((x, n) => n > 0 && x.cum.M < tot && x.cum.M >= x.disp && x.Ot < O).map((x) => x.g);
+  // fine di ogni serie (plinti disarmati e travi scasserate) e margine sulla sua data "entro"
+  const idxEntro = (d) => { let r = -1; for (let i = 0; i < giorni.length && giorni[i] <= d; i++) r = i; return r; };
+  let cn = 0, cm = 0;
+  const serie = zone.map((z) => {
+    cn += z.n; cm += z.ml;
+    const k = out.findIndex((x) => x.cum.D >= cn && x.cum.TD >= cm - eps);
+    const fine = k < 0 ? null : out[k].g;
+    const margine = z.entro && fine ? idxEntro(z.entro) - giorni.indexOf(fine) : null;
+    return { nome: z.nome, n: z.n, ml: Math.round(z.ml), entro: z.entro || "", fine, margine };
+  });
+  const fineDi = (ks) => { const a = Math.max(...ks.map((k) => (fasi[k] ? fasi[k].a : -1))); return a >= 0 ? out[a].g : null; };
+  // carico: giornate-uomo spese da operai e ferraioli su plinti e travi
+  const gu = out.reduce((s, x) => ({ ot: s.ot + x.Ot, op: s.op + Math.min(O - x.Ot, (x.G || x.M) ? O - x.Ot : 0), ft: s.ft + x.Ft }), { ot: 0, op: 0, ft: 0 });
+  return {
+    giorni: out, tot, totAtt, totMl: Math.round(totMl), serie, giorniR: out.filter((x) => x.R).length, fasi, attese, r, gu, O, F,
+    finePlinti: fineDi(["D", "R"]), fineTravi: fineDi(["TD"]), fine: out.length ? out[out.length - 1].g : null,
+    completa: c.D >= tot && c.TD >= totMl - eps && c.R >= totAtt,
+    ultimaZona: zone[zone.length - 1].dal, mcTrave: r.mcTrave,
+    // senza travi: quanti plinti al giorno farebbe tutta la squadra; travi: metri al giorno con tutti gli operai
+    ritmo: tondo(Math.min(r.M * O, r.A * F, r.G * O)), ritmoT: Math.round(Math.min(r.TS, r.TM * O, r.TF * F, r.TC * O, r.TG * O)),
+  };
+}
+
+// Squadra più piccola che finisce entro la scadenza: operai liberi, ferraioli al massimo 3, un escavatorista
+const capiDi = () => 1; // sempre un solo capo squadra, qualunque sia il numero di operai
+const personeFond = (q) => q.squadra_operai + capiDi(q.squadra_operai) + Math.min(q.squadra_ferraioli, MAX_FERRAIOLI) + q.operai_motopicca + 1;
+const CHIAVI_SQUADRA = ["squadra_operai", "operai_motopicca"];
+// --- Effetto delle fondazioni sulle milestone del contratto ---------------------------------------
+// Ricalcolo del Gantt nel browser (stesso metodo del server: percorso critico, giorni lavorativi):
+// le lavorazioni di plinti e travi diventano un blocco unico con le date della simulazione.
+function cpmFondazioni(piano, giorni, fondIds, sim, durate = {}) {
+  const idx = (d) => { let lo = 0, hi = giorni.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (giorni[m] <= d) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
+  const fond = new Set(fondIds);
+  const map = (id) => (fond.has(id) ? "FOND" : id);
+  const att = piano.attivita.filter((a) => !fond.has(a.id)).map((a) => {
+    const preds = []; const visti = new Set();
+    (a.predecessori || []).forEach((p) => {
+      const id = map(p.id); if (visti.has(id)) return; visti.add(id);
+      preds.push(id === "FOND" ? { id, tipo: "FS", ritardo_giorni: 0 } : p);   // dopo le fondazioni: a fondazioni finite
+    });
+    return { id: a.id, dur: durate[a.id] ?? a.durata_giorni, preds };
+  });
+  const es = {}, ef = {};
+  const i0 = idx(sim.giorni[0].g), i1 = idx(sim.fine);
+  es.FOND = i0; ef.FOND = i1;
+  att.forEach((a) => { es[a.id] = 0; ef[a.id] = a.dur - 1; });
+  for (let giro = 0, cambiato = true; cambiato && giro < 200; giro++) {
+    cambiato = false;
+    att.forEach((a) => {
+      let s = 0;
+      a.preds.forEach((p) => {
+        if (!(p.id in es)) return;
+        const lag = p.ritardo_giorni || 0;
+        s = Math.max(s, p.tipo === "SS" ? es[p.id] + lag : p.tipo === "FF" ? ef[p.id] + lag - a.dur + 1 : ef[p.id] + 1 + lag);
+      });
+      if (s !== es[a.id]) { es[a.id] = s; ef[a.id] = s + a.dur - 1; cambiato = true; }
+    });
+  }
+  const scad = [...(piano.milestones || []).filter((m) => m.data).map((m) => ({ nome: m.nome, data: m.data, ids: (m.attivita || []).map(map) })),
+    ...(piano.calcolo.scadenza_finale ? [{ nome: "Ultimazione lavori", data: piano.calcolo.scadenza_finale.scadenza, ids: Object.keys(ef) }] : [])];
+  const milestone = scad.map((m) => {
+    const fine = Math.max(...m.ids.filter((id) => id in ef).map((id) => ef[id]));
+    if (!isFinite(fine)) return null;
+    const lim = idx(m.data);
+    return { nome: m.nome, data: m.data, fine: giorni[Math.min(fine, giorni.length - 1)], margine: lim - fine };   // giorni lavorativi
+  }).filter(Boolean);
+  const ritardo = milestone.reduce((s, m) => s + Math.max(0, -m.margine), 0);
+  return { es, ef, milestone, ritardo };
+}
+
+// Se le fondazioni non bastano: dove aggiungere operai dopo, per recuperare i giorni.
+// La resa di una lavorazione cresce con le persone (durata × persone / nuove persone), al massimo il doppio.
+function recuperoMilestone(piano, giorni, fondIds, sim) {
+  const base = cpmFondazioni(piano, giorni, fondIds, sim);
+  if (!base.ritardo) return { base, modifiche: [], finale: base };
+  const fond = new Set(fondIds);
+  const i1 = base.ef.FOND;
+  const cand = piano.attivita.filter((a) => !fond.has(a.id) && a.persone > 0 && a.durata_giorni > 1 && base.es[a.id] > i1 - 1);
+  const extra = Object.fromEntries(cand.map((a) => [a.id, 0]));
+  const durDi = (a, x) => Math.max(1, Math.ceil((a.durata_giorni * a.persone) / (a.persone + x)));
+  let cur = base;
+  for (let passo = 0; passo < 300 && cur.ritardo > 0; passo++) {
+    let migliore = null;
+    cand.forEach((a) => {
+      // il minimo di persone in più che accorcia la lavorazione di almeno un giorno
+      const d0 = durDi(a, extra[a.id]);
+      let x = extra[a.id] + 1;
+      while (x <= a.persone && durDi(a, x) >= d0) x++;
+      if (x > a.persone) return;
+      const durate = Object.fromEntries(cand.map((c) => [c.id, durDi(c, c.id === a.id ? x : extra[c.id])]));
+      const r = cpmFondazioni(piano, giorni, fondIds, sim, durate);
+      const guadagno = (cur.ritardo - r.ritardo) / (x - extra[a.id]);
+      if (guadagno > 0 && (!migliore || guadagno > migliore.guadagno)) migliore = { id: a.id, x, r, guadagno };
+    });
+    if (!migliore) break;
+    extra[migliore.id] = migliore.x; cur = migliore.r;
+  }
+  const modifiche = cand.filter((a) => extra[a.id] > 0).map((a) => ({ id: a.id, nome: a.nome, persone: a.persone, piu: extra[a.id], durata: a.durata_giorni, nuova: durDi(a, extra[a.id]) }));
+  return { base, modifiche, finale: cur };
+}
+
+// Quanti operai servono per non far slittare nessuna milestone. I ferraioli sono quelli che sono
+// (non si cambiano), l'escavatorista è uno: si cercano gli operai e l'operaio con la motopicca.
+// Se le fondazioni da sole non bastano, si sceglie la squadra che spende meno giornate-uomo
+// contando anche le persone in più sulle lavorazioni successive per recuperare.
+function conMilestoneManuale(piano, p, fondIds) {
+  if (!p.entro) return piano;
+  return { ...piano, milestones: [...(piano.milestones || []), { nome: "Fine fondazioni (data indicata da te)", data: p.entro, attivita: fondIds }] };
+}
+function dimensionaPlinti(p, giorni, piano, fondIds) {
+  const pianoX = conMilestoneManuale(piano, p, fondIds);
+  const prove = [];
+  for (let o = 1; o <= MAX_OPERAI; o++) for (let m = 1; m <= 2; m++) {
+    const q = { ...p, squadra_operai: o, operai_motopicca: m };
+    const sim = simulaPlinti(q, giorni);
+    if (!sim || !sim.completa) continue;
+    const c = cpmFondazioni(pianoX, giorni, fondIds, sim);
+    const ms = sim.serie.filter((z) => z.margine != null).map((z) => z.margine);
+    const ritSerie = ms.reduce((t, m) => t + Math.max(0, -m), 0);
+    const margine = Math.min(...c.milestone.map((m) => m.margine), ...ms);
+    prove.push({ q, sim, c, pers: personeFond(q), ritSerie, ritardo: c.ritardo + ritSerie, margine });
+  }
+  if (!prove.length) return null;
+  const ordina = (a, b) => a.pers - b.pers || (a.sim.fine < b.sim.fine ? -1 : 1);
+  const inTempo = prove.filter((x) => x.ritardo === 0).sort(ordina);
+  if (inTempo.length) {
+    const sicura = inTempo.filter((x) => x.margine >= p.margine_sicurezza)[0] || null;
+    return { tipo: "ok", scelta: inTempo[0], consigliata: sicura && sicura !== inTempo[0] ? sicura : null };
+  }
+  // fondazioni in ritardo con qualsiasi numero di operai: recupero sulle lavorazioni dopo
+  let scelta = null;
+  const gu = (x, rec) => (x.q.squadra_operai + x.q.operai_motopicca) * x.sim.giorni.length + rec.modifiche.reduce((s, m) => s + m.piu * m.nuova, 0);
+  const senzaRitSerie = prove.filter((x) => x.ritSerie === 0);
+  (senzaRitSerie.length ? senzaRitSerie : prove).filter((x) => x.q.operai_motopicca === 1).forEach((x) => {
+    const rec = recuperoMilestone(pianoX, giorni, fondIds, x.sim);
+    const cand = { ...x, rec, gu: gu(x, rec), resta: rec.finale.ritardo };
+    if (!scelta || cand.resta < scelta.resta || (cand.resta === scelta.resta && cand.gu < scelta.gu)) scelta = cand;
+  });
+  const piuVeloce = prove.slice().sort((a, b) => (a.sim.fine < b.sim.fine ? -1 : a.sim.fine > b.sim.fine ? 1 : a.pers - b.pers))[0];
+  return { tipo: "recupero", scelta, piuVeloce };
+}
+
+function raccontoPlinti(sim, n = 4) {
+  const pl = (x) => plur(x, "plinto", "plinti");
+  const m = (x) => `${Math.round(x)} m`;
+  const righe = (x) => {
+    const pezzi = [];
+    if (x.R) pezzi.push(`un operaio rompe con la motopicca ${x.R} attacchi e piega i ferri`);
+    if (x.D) pezzi.push(`si tolgono i casseri di ${pl(x.D)}`);
+    if (x.G) pezzi.push(`gli operai casserano e gettano ${pl(x.G)}`);
+    if (x.A) pezzi.push(`i ferraioli armano ${pl(x.A)} e si montano gli armatubi`);
+    if (x.M) pezzi.push(`magrone di ${pl(x.M)}`);
+    return pezzi;
+  };
+  const righeT = (x) => {
+    const pezzi = [];
+    if (x.TS > 0.5) pezzi.push(`l'escavatorista scava ${m(x.TS)} di travi`);
+    if (x.TM > 0.5) pezzi.push(`magrone su ${m(x.TM)}`);
+    if (x.TF > 0.5) pezzi.push(`i ferraioli armano ${m(x.TF)}`);
+    if (x.TC > 0.5) pezzi.push(`gli operai casserano ${m(x.TC)}`);
+    if (x.TG > 0.5) pezzi.push(`getto di ${m(x.TG)} (${tondo(x.TG * sim.mcTrave)} m³)`);
+    if (x.TD > 0.5) pezzi.push(`scasseratura di ${m(x.TD)}`);
+    return pezzi;
+  };
+  const giorno = (x, i, pezzi) => { const d = parseD(x.g); return `<b>Giorno ${i + 1}</b> (${GIORNI[d.getUTCDay()].slice(0, 3)} ${fmtD(x.g).slice(0, 5)}): ${pezzi.join("; ") || "nessuna lavorazione"}.`; };
+  const plinti = sim.giorni.slice(0, n).map((x, i) => giorno(x, i, righe(x)));
+  const t0 = sim.fasi.TS ? sim.fasi.TS.da : -1;
+  const travi = t0 < 0 ? [] : sim.giorni.slice(t0, t0 + n).map((x, i) => giorno(x, t0 + i, righeT(x)));
+  return { plinti, travi };
+}
+
+async function pannelloPlinti(c, prog) {
+  const el = $("#plinti");
+  if (!el) return;
+  const lp = lavorazioniPlinti(prog.piano);
+  let giorni;
+  try { giorni = (await api("GET", `/api/programmi/${prog.id}/avanzamento`)).giorni_lavorativi; } catch { el.remove(); return; }
+  // i giorni lavorativi del server arrivano a fine lavori + 60: per le simulazioni lunghe ne servono di più
+  const ultimo = parseD(giorni[giorni.length - 1]);
+  for (let d = new Date(ultimo); giorni.length < 900;) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) giorni.push(d.toISOString().slice(0, 10)); }
+  const p = parametriPlinti(prog);
+  const num = (k, lab, nota, min = 0, step = 1) => html`<label class="pl-in"><span>${lab}${nota ? html`<em>${nota}</em>` : ""}</span><input class="input" type="number" min="${min}" step="${step}" data-p="${k}" value="${p[k]}"></label>`;
+  const squadra = (q) => html`<b>${q.squadra_operai} operai + il capo squadra, ${plur(Math.min(q.squadra_ferraioli, MAX_FERRAIOLI), "ferraiolo", "ferraioli")}, ${q.operai_motopicca} con motopicca e l'escavatorista</b>`;
+
+  const fondIds = [...lp.tutte, ...lp.travi].map((a) => a.id);
+  const tagM = (m) => html`<span class="tag ${m >= 0 ? "ok" : "err"}">${m >= 0 ? `+${m}` : m} gg</span>`;
+  const boxScadenza = (sim) => {
+    const pianoX = conMilestoneManuale(prog.piano, p, fondIds);
+    const ora = cpmFondazioni(pianoX, giorni, fondIds, sim);
+    const serieEntro = sim.serie.filter((z) => z.entro);
+    if (!ora.milestone.length && !serieEntro.length) return html`<div class="note info">${raw(I.info)}<div>Nel contratto non ci sono milestone con data: indica una data «entro il» per le serie o per le fondazioni.</div></div>`;
+    const d = dimensionaPlinti(p, giorni, prog.piano, fondIds);
+    const pers = personeFond(p);
+    const r = sim.r;
+    const ggFerr = sim.tot / r.A + sim.totMl / r.TF;            // giornate di ferraiolo: plinti + travi
+    const sq = (q) => html`<b>${q.squadra_operai} operai + il capo squadra${q.operai_motopicca > 1 ? html`, ${q.operai_motopicca} con motopicca` : ""}</b>`;
+    const marg = (x) => (isFinite(x.margine) ? ` (margine minimo ${plur(x.margine, "giorno", "giorni")} lavorativi)` : "");
+    const uguale = (q) => CHIAVI_SQUADRA.every((k) => q[k] === p[k]);
+    let testo = "", bottoni = "", tabella = "";
+    if (!d) testo = html`Con questi dati le fondazioni non si chiudono: controlla serie e rese.`;
+    else if (d.tipo === "ok") {
+      const s = d.scelta, c = d.consigliata;
+      testo = html`${uguale(s.q) ? "La squadra attuale è il minimo per non avere ritardi" : s.pers > pers ? html`Il minimo per non avere ritardi è ${sq(s.q)}` : html`Si sta nei tempi anche con ${sq(s.q)}`}${marg(s)}.
+        ${c ? html` Con un margine di almeno ${plur(p.margine_sicurezza, "giorno", "giorni")} contro pioggia e imprevisti servono ${sq(c.q)}${marg(c)}.` : ""}
+        Ferraioli ${sim.F}, escavatorista 1.`;
+      bottoni = html`${!uguale(s.q) ? html`<button class="btn btn-soft" data-usa="min">Usa il minimo · ${s.q.squadra_operai} operai</button>` : ""}
+        ${c && !uguale(c.q) ? html`<button class="btn btn-soft" data-usa="sicura">Usa la squadra con margine · ${c.q.squadra_operai} operai</button>` : ""}`;
+    } else {
+      const s = d.scelta, rec = s.rec;
+      testo = html`Le fondazioni da sole non bastano: con ${plur(sim.F, "ferraiolo", "ferraioli")} le armature sono ${Math.round(ggFerr)} giornate di lavoro
+        (${sim.tot} plinti e ${sim.totMl} m di travi), cioè almeno ${Math.ceil(ggFerr / sim.F)} giorni lavorativi: anche con ${d.piuVeloce.q.squadra_operai} operai le fondazioni non finiscono prima del ${fmtD(d.piuVeloce.sim.fine)}.
+        ${s.ritSerie ? " Le date «entro il» delle serie non si rispettano con nessuna squadra: vanno riviste con il committente." : ""}
+        Conviene ${sq(s.q)}, con fondazioni finite il ${fmtD(s.sim.fine)},
+        ${rec.modifiche.length ? (rec.finale.ritardo ? "ma anche aggiungendo persone sulle lavorazioni successive restano giorni di ritardo:" : "e recuperare i giorni che mancano con persone in più sulle lavorazioni successive (è la soluzione con meno giornate-uomo in totale):") : "."}`;
+      if (rec.modifiche.length) tabella = html`<table class="pl-rec"><thead><tr><th>Lavorazione</th><th>Persone</th><th>Durata, giorni lav.</th></tr></thead><tbody>
+        ${rec.modifiche.map((m) => html`<tr><td>${m.nome}</td><td>${m.persone} → <b>${m.persone + m.piu}</b> (+${m.piu})</td><td>${m.durata} → <b>${m.nuova}</b></td></tr>`)}</tbody></table>
+        <div class="pl-mil">${rec.finale.milestone.map((m) => html`<span>${m.nome} · ${fmtD(m.data)} → prevista ${fmtD(m.fine)} ${tagM(m.margine)}</span>`)}</div>`;
+      if (!uguale(s.q)) bottoni = html`<button class="btn btn-soft" data-usa="min">Usa questa squadra</button>`;
+    }
+    const ko = ora.ritardo > 0 || serieEntro.some((z) => z.margine < 0);
+    return { box: html`<div class="pl-scad ${ko ? "ko" : "ok"}">
+      <div class="caption">Scadenze con la squadra attuale (${pers} persone) · margini in giorni lavorativi</div>
+      <div class="pl-mil">
+        ${serieEntro.map((z) => html`<span>${z.nome} (${z.n} plinti, ${z.ml} m di travi) · entro ${fmtD(z.entro)} → finita ${z.fine ? fmtD(z.fine) : "—"} ${tagM(z.margine)}</span>`)}
+        ${ora.milestone.map((m) => html`<span>${m.nome} · ${fmtD(m.data)} → prevista ${fmtD(m.fine)} ${tagM(m.margine)}</span>`)}</div>
+      <p>${testo}</p>${tabella}<div class="pl-bottoni">${bottoni}</div></div>`, scelte: d ? { min: d.scelta, sicura: d.consigliata } : {} };
+  };
+
+  const disegna = () => {
+    const sim = simulaPlinti(p, giorni);
+    const ris = $("#pl-ris", el);
+    if (!sim) { ris.innerHTML = '<p class="muted">Inserisci almeno una zona con plinti e data.</p>'; return; }
+    const ng = sim.giorni.length;
+    const col = `repeat(${ng}, minmax(30px, 1fr))`;
+    const pct = (i) => (100 * i) / ng;
+    const sc = boxScadenza(sim);
+    const rc = raccontoPlinti(sim);
+    const cella = (f, x) => { const v = f.um === "m" ? Math.round(x[f.k]) : x[f.k]; return html`<span class="${v ? `on pl-${f.k}` : ""}">${v || ""}</span>`; };
+    const riga = (f) => html`<div class="pl-row"><span class="pl-n">${f.nome}${f.um === "m" ? html` <em>m</em>` : ""}</span><div class="pr-days" style="grid-template-columns:${col}">${sim.giorni.map((x) => cella(f, x))}</div></div>`;
+    const tot = (lab, fn) => html`<div class="pl-row pl-tot"><span class="pl-n">${lab}</span><div class="pr-days" style="grid-template-columns:${col}">${sim.giorni.map((x) => html`<span>${fn(x)}</span>`)}</div></div>`;
+    ris.innerHTML = String(html`
+      <div class="pl-kpi">
+        <div><div class="caption">Plinti · travi</div><strong>${sim.tot} · ${sim.totMl} m</strong></div>
+        <div><div class="caption">Durata fondazioni</div><strong>${ng} giorni lav.</strong></div>
+        <div><div class="caption">Ritmo a regime</div><strong>${sim.ritmo} plinti · ${sim.ritmoT} m/g</strong></div>
+        <div><div class="caption">Dal → al</div><strong>${fmtD(sim.giorni[0].g).slice(0, 5)} → ${fmtD(sim.fine)}</strong></div>
+      </div>
+      ${sc.box || sc}
+      <div class="note info">${raw(I.info)}<div><b>Come si divide la squadra:</b> ogni giorno gli operai e i ferraioli vanno prima sulle travi già scavate, il resto sui plinti.
+        Sulle travi vanno ${Math.round(sim.gu.ot)} giornate di operaio e ${Math.round(sim.gu.ft)} di ferraiolo, il resto sui plinti.
+        Da soli, ${sim.O} operai e ${plur(sim.F, "ferraiolo", "ferraioli")} farebbero ${sim.ritmo} plinti al giorno, oppure ${sim.ritmoT} m di travi al giorno.
+        Attacchi: ${sim.totAtt}, ${plur(sim.giorniR, "giornata", "giornate")} di motopicca.
+        ${sim.attese.length ? ` Il magrone dei plinti aspetta ${plur(sim.attese.length, "giorno", "giorni")} la zona successiva.` : ""}
+        <br>Fine plinti ${sim.finePlinti ? fmtD(sim.finePlinti) : "—"}, fine travi ${sim.fineTravi ? fmtD(sim.fineTravi) : "—"}.</div></div>
+      <div class="pl-racconti">
+        <div class="pl-racconto"><div class="label">Plinti</div>${raw(rc.plinti.map((r) => `<p>${r}</p>`).join(""))}</div>
+        ${rc.travi.length ? html`<div class="pl-racconto pl-racconto-t"><div class="label">Travi</div>${raw(rc.travi.map((r) => `<p>${r}</p>`).join(""))}</div>` : ""}
+      </div>
+      <div class="mini-gantt">
+        ${FASI_FOND.map((f) => { const s = sim.fasi[f.k]; return html`<div class="mg-row"><span class="mg-n">${f.nome}</span>
+          <div class="mg-track">${s ? html`<div class="mg-bar pl-${f.k}" style="left:${pct(s.da).toFixed(2)}%;width:${pct(s.a - s.da + 1).toFixed(2)}%"></div>` : ""}</div>
+          <span class="mg-span">${s ? `${fmtD(sim.giorni[s.da].g).slice(0, 5)} → ${fmtD(sim.giorni[s.a].g).slice(0, 5)}` : "—"}</span></div>`; })}
+      </div>
+      <div class="pr-scroll"><div class="pl-grid" style="min-width:${170 + ng * 30}px">
+        <div class="pl-row pl-head"><span class="pl-n label">Giorno</span><div class="pr-days" style="grid-template-columns:${col}">${sim.giorni.map((x, i) => html`<span title="${fmtD(x.g)}">${i + 1}<em>${fmtD(x.g).slice(0, 5)}</em></span>`)}</div></div>
+        ${FASI_PLINTI.map(riga)}
+        ${tot(`Plinti finiti (su ${sim.tot})`, (x) => x.cum.D)}
+        ${tot(`Attacchi rotti (su ${sim.totAtt})`, (x) => x.cum.R)}
+        ${FASI_TRAVI.map(riga)}
+        ${tot(`Travi finite, m (su ${sim.totMl})`, (x) => Math.round(x.cum.TD || 0))}
+      </div></div>`);
+    $$("[data-usa]", el).forEach((bs) => (bs.onclick = () => {
+      const x = sc.scelte && sc.scelte[bs.dataset.usa];
+      if (!x) return;
+      CHIAVI_SQUADRA.forEach((k) => { p[k] = x.q[k]; const i = $(`[data-p="${k}"]`, el); if (i) i.value = p[k]; });
+      salvaLocale(); disegna();
+    }));
+  };
+
+  const zoneHtml = () => html`${p.zone.map((z, i) => html`<div class="pl-zona" data-z="${i}">
+      <input class="input pl-z-nome" data-zf="nome" value="${z.nome}" placeholder="Es. File 12–8" aria-label="Serie">
+      <button class="btn btn-icon pl-z-del" data-zdel aria-label="Togli serie">${raw(I.x)}</button>
+      <label><span class="caption">Plinti</span><input class="input" data-zf="n" type="number" min="0" value="${z.n}"></label>
+      <label><span class="caption">Travi, m</span><input class="input" data-zf="ml" type="number" min="0" value="${z.ml ?? ""}" placeholder="auto"></label>
+      <label><span class="caption">Pronta dal</span><input class="input" data-zf="dal" type="date" value="${z.dal}"></label>
+      <label><span class="caption">Finita entro il</span><input class="input" data-zf="entro" type="date" value="${z.entro || ""}"></label></div>`)}`;
+
+  el.innerHTML = String(html`
+    <div class="card-head" style="flex-wrap:wrap;align-items:flex-end">
+      <div><div class="label">Fondazioni</div><h2 class="heading-md">Fondazioni a cadenza</h2>
+        <div class="caption" style="font-size:13px">Plinti: magrone → armatura e armatubi → casseratura e getto → disarmo → rottura attacchi. Travi, ${p.anticipo_travi} giorni prima che finisca ogni serie di plinti: scavo → magrone → ferri → casseri → getto → scasseratura.</div></div>
+      <button class="btn btn-primary" id="pl-applica">Applica al Gantt</button>
+    </div>
+    <div class="pl-wrap">
+      <div class="pl-form">
+        <div class="label">Squadra · si divide ogni giorno tra plinti e travi</div>
+        ${num("squadra_operai", "Operai", "più il capo squadra, sempre uno", 1)}
+        ${num("squadra_ferraioli", "Ferraioli", `quelli che avete, al massimo ${MAX_FERRAIOLI}: non si cambiano`, 1)}
+        <div class="caption">Un solo escavatorista, mai due nello stesso giorno. Le rese qui sotto sono quelle delle vostre squadre: cambiando il numero di persone scalano in proporzione.</div>
+        <details class="pl-sez" open><summary class="label">Plinti · rese</summary>
+          ${num("magrone_primo", "Magroni il primo giorno", `con ${p.rif_operai} operai`)}
+          ${num("magrone", "Magroni al giorno", `con ${p.rif_operai} operai`)}
+          ${num("armatura", "Plinti armati al giorno, con armatubi", `con ${p.rif_ferraioli} ferraioli`, 0, 0.5)}
+          ${num("getto", "Plinti casserati e gettati al giorno", `con ${p.rif_operai} operai`)}
+          ${num("disarmo_dopo", "Disarmo dopo quanti giorni dal getto", "", 1)}
+          ${num("scorta", "Magroni pronti in anticipo per i ferraioli", "")}
+        </details>
+        <details class="pl-sez" open><summary class="label">Attacchi plinto–trave</summary>
+          ${num("attacchi_plinto", "Attacchi per plinto, in media", "travi che arrivano sul plinto", 1, 0.5)}
+          ${num("attacchi_giorno", "Attacchi rotti al giorno, con piegatura ferri", "per operaio, con motopicca")}
+          ${num("operai_motopicca", "Operai con motopicca", "in più rispetto alla squadra", 1)}
+        </details>
+        <details class="pl-sez" open><summary class="label">Travi · rese</summary>
+          ${num("travi_ml_tot", "Travi in totale, metri lineari", "solo per le serie senza metri indicati", 0)}
+          <div class="pl-due">${num("trave_b", "Trave, base", "cm", 1)}${num("trave_h", "Trave, altezza", "cm", 1)}</div>
+          <div class="pl-due">${num("magrone_b", "Magrone, larghezza", "cm", 1)}${num("magrone_s", "Magrone, spessore", "cm", 1)}</div>
+          ${num("anticipo_travi", "Scavo travi: quanti giorni prima della fine di una serie di plinti", "")}
+          ${num("scavo_ml", "Metri scavati al giorno", "escavatorista")}
+          ${num("ferri_ml", "Metri armati al giorno", `con ${p.rif_travi_ferraioli} ferraioli`)}
+          ${num("casseri_ml", "Metri casserati al giorno", `con ${p.rif_travi_operai} operai`)}
+          ${num("magrone_mc", "Magrone gettato al giorno, m³", `con ${p.rif_travi_operai} operai`)}
+          ${num("getto_mc", "Calcestruzzo travi al giorno, m³", `con ${p.rif_travi_operai} operai`)}
+          ${num("scassero_dopo", "Scasseratura dopo quanti giorni dal getto", "", 1)}
+        </details>
+        <div class="label" style="margin-top:var(--space-3)">Milestone</div>
+        <label class="pl-in pl-in-data"><span>Fondazioni finite entro il<em>facoltativo: si aggiunge alle milestone del contratto</em></span><input class="input" type="date" id="pl-entro" value="${p.entro}"></label>
+        ${num("margine_sicurezza", "Margine di sicurezza", "giorni lavorativi contro pioggia e imprevisti")}
+        <div class="label" style="margin-top:var(--space-3)">Serie · zone scavate, con pali scapitozzati e ferri addrizzati</div>
+        <div id="pl-zone">${zoneHtml()}</div>
+        <button class="btn btn-soft" id="pl-addz" style="align-self:flex-start">${raw(I.plus)} Serie</button>
+        ${[...lp.tutte, ...lp.travi].length ? html`<div class="caption">Nel Gantt sostituisce: ${[...lp.tutte, ...lp.travi].map((a) => a.nome).join(", ")}.</div>` : ""}
+      </div>
+      <div class="pl-ris" id="pl-ris"></div>
+    </div>`);
+
+  const salvaLocale = () => localStorage.setItem(plintiKey(prog), JSON.stringify(p));
+  const legaZone = () => {
+    $$("[data-z]", el).forEach((row) => {
+      const z = p.zone[row.dataset.z];
+      $$("[data-zf]", row).forEach((inp) => (inp.oninput = () => { z[inp.dataset.zf] = ["n", "ml"].includes(inp.dataset.zf) ? (inp.value === "" ? null : Number(inp.value) || 0) : inp.value; salvaLocale(); disegna(); }));
+      $("[data-zdel]", row).onclick = () => { p.zone.splice(Number(row.dataset.z), 1); salvaLocale(); $("#pl-zone", el).innerHTML = String(zoneHtml()); legaZone(); disegna(); };
+    });
+  };
+  $$("[data-p]", el).forEach((inp) => (inp.oninput = () => { p[inp.dataset.p] = Math.max(Number(inp.min) || 0, Number(inp.value) || 0); salvaLocale(); disegna(); }));
+  $("#pl-entro", el).oninput = (e) => { p.entro = e.target.value; salvaLocale(); disegna(); };
+  $("#pl-addz", el).onclick = () => {
+    const ult = p.zone[p.zone.length - 1];
+    p.zone.push({ nome: `Serie ${p.zone.length + 1}`, n: 0, ml: null, dal: ult ? ult.dal : giorni[0], entro: "" });
+    salvaLocale(); $("#pl-zone", el).innerHTML = String(zoneHtml()); legaZone(); disegna();
+  };
+  legaZone();
+  disegna();
+  $("#pl-applica", el).onclick = () => {
+    const sim = simulaPlinti(p, giorni);
+    if (!sim) return;
+    const sost = [...lp.tutte, ...lp.travi];
+    // se con questa squadra qualche milestone slitta, si salvano anche le persone in più sulle lavorazioni dopo
+    const pianoX = conMilestoneManuale(prog.piano, p, fondIds);
+    const rec = cpmFondazioni(pianoX, giorni, fondIds, sim).ritardo ? recuperoMilestone(pianoX, giorni, fondIds, sim) : { modifiche: [] };
+    const extra = rec.modifiche.length ? `\n\nPer recuperare i ritardi: ${rec.modifiche.map((m) => `${m.nome} da ${m.persone} a ${m.persone + m.piu} persone (${m.nuova} giorni)`).join("; ")}.` : "";
+    if (!confirm(`Le lavorazioni di plinti e travi nel Gantt (${sost.length}) diventano le fasi a cadenza, dal ${fmtD(sim.giorni[0].g)} al ${fmtD(sim.fine)}, con ${p.squadra_operai} operai + il capo squadra, ${sim.F} ferraioli, ${p.operai_motopicca} con motopicca e l'escavatorista. Le lavorazioni che venivano dopo partono a fondazioni finite.${extra}\n\nProcedo?`)) return;
+    guarded(async () => {
+      await api("PUT", `/api/programmi/${prog.id}/plinti`, {
+        parametri: p,
+        sostituisce: sost.map((a) => a.id),
+        giornaliero: sim.giorni.map((x) => Object.fromEntries([["giorno", x.g], ...FASI_FOND.map((f) => [f.k, f.um === "m" ? tondo(x[f.k]) : x[f.k]])])),
+        recupero: rec.modifiche.map((m) => ({ id: m.id, persone: m.persone + m.piu, durata_giorni: m.nuova })),
+      });
+      localStorage.removeItem(plintiKey(prog));
+      toast("Gantt delle fondazioni aggiornato.");
+      render();
+    });
+  };
 }
 
 // Gantt -----------------------------------------------------------------------

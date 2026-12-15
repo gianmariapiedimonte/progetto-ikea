@@ -403,6 +403,7 @@ class AttivitaIn(BaseModel):
     materiali: list[Materiale] = []
     predecessori: list[Legame] = []
     note: str = ""
+    inizio_minimo: str = ""   # AAAA-MM-GG: la lavorazione non parte prima di questa data
 
 
 def _salva_ricalcolato(prog: dict, piano: dict) -> dict:
@@ -467,6 +468,88 @@ def modifica_parametri(pid: int, body: Parametri):
     prog, piano = _piano_pronto(pid)
     prog["parametri"] = _parametri_json(body)
     db.run("UPDATE programmi SET parametri=%s WHERE id=%s", (Jsonb(prog["parametri"]), pid))
+    return _salva_ricalcolato(prog, piano)
+
+
+# Fondazioni a cadenza: le lavorazioni di plinti e travi stimate da Claude diventano le fasi
+# simulate nel pannello con le rese e la squadra dell'impresa.
+
+FASI_FONDAZIONI = [
+    ("M", "Magrone plinti", "n"), ("A", "Armatura plinti e armatubi", "n"), ("G", "Casseratura e getto plinti", "n"),
+    ("D", "Disarmo plinti", "n"), ("R", "Rottura attacchi plinto-trave e piegatura ferri", "attacchi"),
+    ("TS", "Scavo travi di fondazione", "m"), ("TM", "Magrone travi di fondazione", "m"), ("TF", "Armatura travi di fondazione", "m"),
+    ("TC", "Casseratura travi di fondazione", "m"), ("TG", "Getto travi di fondazione", "m"), ("TD", "Scasseratura travi di fondazione", "m"),
+]
+
+
+class RecuperoIn(BaseModel):
+    id: str
+    persone: int = Field(ge=0, le=500)
+    durata_giorni: int = Field(ge=1, le=2000)
+
+
+class FondazioniIn(BaseModel):
+    parametri: dict
+    sostituisce: list[str] = []
+    giornaliero: list[dict] = Field(min_length=1)
+    recupero: list[RecuperoIn] = []
+
+
+@app.put("/api/programmi/{pid}/plinti")
+def applica_fondazioni(pid: int, body: FondazioniIn):
+    prog, piano = _piano_pronto(pid)
+    attivita = piano["attivita"]
+    ids = {a["id"] for a in attivita}
+    nuovi_ids = [f"FC-{k}" for k, _, _ in FASI_FONDAZIONI]
+    via = (set(body.sostituisce) & ids) | (set(nuovi_ids) & ids)
+    vecchie = [a for a in attivita if a["id"] in via]
+    fase = next((a.get("fase", "") for a in vecchie if a.get("fase")), "")
+    p = body.parametri
+    giorni = [g.get("giorno") for g in body.giornaliero]
+    operai, ferraioli = int(p.get("squadra_operai") or 0), int(p.get("squadra_ferraioli") or 0)
+    persone = {"G": operai + 1, "A": ferraioli, "R": int(p.get("operai_motopicca") or 0), "TS": 1}
+    squadra = {
+        "G": f"1 capo squadra, {operai} operai: magrone, casseratura, getto e disarmo di plinti e travi",
+        "A": f"{ferraioli} ferraioli: armature di plinti e travi", "R": "operaio con motopicca", "TS": "1 escavatorista",
+    }
+    nuove = []
+    for k, nome, um in FASI_FONDAZIONI:
+        lavorati = [i for i, g in enumerate(body.giornaliero) if float(g.get(k) or 0) > 0.01]
+        if not lavorati:
+            continue
+        da, a = lavorati[0], lavorati[-1]
+        quantita = round(sum(float(g.get(k) or 0) for g in body.giornaliero), 1)
+        durata = a - da + 1
+        nuove.append({
+            "id": f"FC-{k}", "fase": fase, "nome": nome,
+            "descrizione": "Fase a cadenza calcolata con le rese e la squadra dell'impresa (pannello Fondazioni a cadenza).",
+            "voci_cme": [], "quantita": quantita, "um": um, "resa_giornaliera": round(quantita / durata, 2), "durata_giorni": durata,
+            "persone": persone.get(k, 0), "composizione_squadra": squadra.get(k, "stessa squadra delle fondazioni"),
+            "mezzi": [], "materiali": [], "note": "", "inizio_minimo": giorni[da],
+            "predecessori": [] if k == "M" else [{"id": "FC-M", "tipo": "SS", "ritardo_giorni": 0}],
+        })
+    if not nuove:
+        raise HTTPException(400, "La simulazione non contiene lavorazioni.")
+    ultime = [x["id"] for x in nuove if x["id"] in ("FC-R", "FC-TD")] or [nuove[-1]["id"]]
+    resto = [a for a in attivita if a["id"] not in via]
+    for a in resto:  # chi veniva dopo plinti e travi parte a fondazioni finite
+        prima = a.get("predecessori", []) or []
+        if any(x["id"] in via for x in prima):
+            tenuti = [x for x in prima if x["id"] not in via]
+            a["predecessori"] = tenuti + [{"id": u, "tipo": "FS", "ritardo_giorni": 0} for u in ultime if u not in {x["id"] for x in tenuti}]
+    for m in piano.get("milestones", []) or []:
+        lista = m.get("attivita", []) or []
+        if any(x in via for x in lista):
+            m["attivita"] = [x for x in lista if x not in via] + ultime
+    per_id = {a["id"]: a for a in resto}
+    for r in body.recupero:  # persone in più sulle lavorazioni successive per recuperare i giorni
+        a = per_id.get(r.id)
+        if a:
+            a["persone"], a["durata_giorni"] = r.persone, r.durata_giorni
+            if a.get("quantita"):
+                a["resa_giornaliera"] = round(a["quantita"] / r.durata_giorni, 3)
+    piano["attivita"] = resto + nuove
+    piano["plinti"] = {"parametri": p, "giornaliero": body.giornaliero, "sostituite": sorted(via - set(nuovi_ids)) or (piano.get("plinti") or {}).get("sostituite", [])}
     return _salva_ricalcolato(prog, piano)
 
 

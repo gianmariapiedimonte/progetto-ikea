@@ -92,3 +92,18 @@ def test_risorse_settimanali_escludono_giorni_non_lavorativi():
     ris = r["calcolo"]["risorse"]
     assert ris[0]["settimana"] == "2026-03-02" and ris[0]["picco"] == 7
     assert ris[1]["picco"] == 4
+
+
+def test_inizio_minimo_e_fine_entro_dalle_milestone():
+    a = att("A", 3)
+    b = att("B", 2, [("A", "FS", 0)])
+    b["inizio_minimo"] = "2026-03-16"  # lunedì: B non parte prima, anche se A finisce prima
+    m = {"nome": "Fine B", "data": "2026-03-20", "attivita": ["B"]}
+    r = calcola(piano(a, b, milestones=[m]), {}, date(2026, 3, 2))
+    per = {x["id"]: x for x in r["attivita"]}
+    assert per["B"]["inizio"] == "2026-03-16"
+    assert per["B"]["fine"] == "2026-03-17"
+    # la fine più tarda che rispetta la milestone, e quale milestone la vincola
+    assert per["B"]["fine_entro"] == "2026-03-20"
+    assert per["B"]["fine_entro_per"] == "Fine B"
+    assert per["A"]["fine_entro"] == "2026-03-18"
