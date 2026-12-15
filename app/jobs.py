@@ -173,6 +173,50 @@ def date_da_contratto(contratto: dict | None, parametri: dict, cal: scheduler.Ca
     return inizio, scadenza
 
 
+def _data(s) -> date | None:
+    try:
+        return date.fromisoformat(s) if s else None
+    except (TypeError, ValueError):
+        return None
+
+
+def sposta_consegna(contratto: dict, nuova: date, cal: scheduler.Calendario) -> tuple[dict, dict[str, str]]:
+    """Nuova data di consegna lavori: le scadenze espresse in giorni dalla consegna e l'ultimazione
+    calcolata dalla durata si spostano con lei; le date fisse del contratto restano.
+    Restituisce il contratto aggiornato e la mappa vecchia data → nuova data per le milestone."""
+    lavorativi = contratto.get("tipo_giorni") == "lavorativi"
+
+    def dopo(g: int) -> date:
+        return cal.aggiungi_lavorativi(nuova, g) if lavorativi else nuova + timedelta(days=g)
+
+    mappa: dict[str, str] = {}
+    vecchia = contratto.get("data_consegna_lavori") or ""
+    if vecchia:
+        mappa[vecchia] = nuova.isoformat()
+    scadenze = []
+    for s in contratto.get("scadenze") or []:
+        g = int(s.get("giorni_dalla_consegna") or 0)
+        if g > 0:
+            d = dopo(g).isoformat()
+            if s.get("data"):
+                mappa[s["data"]] = d
+            s = {**s, "data": d}
+        scadenze.append(s)
+    nuovo = {**contratto, "data_consegna_lavori": nuova.isoformat(), "scadenze": scadenze}
+    g = int(contratto.get("durata_giorni") or 0)
+    if g > 0:
+        fine = (cal.aggiungi_lavorativi(nuova, g) if lavorativi else nuova + timedelta(days=g - 1)).isoformat()
+        if contratto.get("data_ultimazione"):
+            mappa[contratto["data_ultimazione"]] = fine
+        nuovo["data_ultimazione"] = fine
+    return nuovo, mappa
+
+
+def sposta_milestones(piano: dict, mappa: dict[str, str]) -> dict:
+    ms = [{**m, "data": mappa.get(m.get("data") or "", m.get("data"))} for m in piano.get("milestones") or []]
+    return {**piano, "milestones": ms}
+
+
 def ricalcola(piano: dict, parametri: dict, contratto: dict | None) -> dict:
     anni = range(date.today().year - 2, date.today().year + 15)
     cal = scheduler.Calendario.da_parametri(parametri, anni)

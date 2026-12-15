@@ -287,6 +287,37 @@ def modifica_estratto(did: int, body: dict):
     return _documento(did, CAMPI_DOC + ", estratto")
 
 
+class ConsegnaIn(BaseModel):
+    data: date
+
+
+@app.put("/api/commesse/{cid}/consegna")
+def modifica_consegna(cid: int, body: ConsegnaIn):
+    """Cambia la data di consegna lavori: sposta le scadenze del contratto che ne dipendono e
+    ricalcola i programmi della commessa con le nuove milestone."""
+    _commessa(cid)
+    doc = db.one(
+        "SELECT id, estratto FROM documenti WHERE commessa_id=%s AND tipo='contratto' AND stato='analizzato' ORDER BY id LIMIT 1",
+        (cid,),
+    )
+    if not doc or not doc["estratto"]:
+        raise HTTPException(400, "Carica e analizza prima il contratto.")
+    anni = range(body.data.year - 2, body.data.year + 15)
+    programmi = db.all_("SELECT * FROM programmi WHERE commessa_id=%s AND stato='pronto' AND piano IS NOT NULL", (cid,))
+    cal = scheduler.Calendario.da_parametri((programmi[0]["parametri"] if programmi else None) or {}, anni)
+    contratto, mappa = jobs.sposta_consegna(doc["estratto"], body.data, cal)
+    db.run("UPDATE documenti SET estratto=%s, updated_at=now() WHERE id=%s", (Jsonb(contratto), doc["id"]))
+    for prog in programmi:
+        parametri = {**(prog["parametri"] or {}), "data_inizio": body.data.isoformat()}
+        piano = jobs.sposta_milestones(prog["piano"], mappa)
+        try:
+            nuovo = jobs.ricalcola(piano, parametri, contratto)
+        except scheduler.SchedulerError as e:
+            raise HTTPException(400, str(e))
+        db.run("UPDATE programmi SET parametri=%s, piano=%s, updated_at=now() WHERE id=%s", (Jsonb(parametri), Jsonb(nuovo), prog["id"]))
+    return {"estratto": contratto, "programmi": len(programmi)}
+
+
 @app.delete("/api/documenti/{did}")
 def elimina_documento(did: int):
     _documento(did)

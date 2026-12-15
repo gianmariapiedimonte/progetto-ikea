@@ -575,6 +575,55 @@ function contaDati(e) {
   return n;
 }
 
+// Data di consegna lavori modificabile: le scadenze espresse in giorni dalla consegna (e
+// l'ultimazione, se il contratto dà una durata) si spostano, i Gantt della commessa si ricalcolano.
+function spostamentiConsegna(e, nuova) {
+  const lav = e.tipo_giorni === "lavorativi";
+  const piu = (g) => {
+    const d = new Date(nuova + "T12:00:00");
+    if (!lav) { d.setDate(d.getDate() + g); return d.toISOString().slice(0, 10); }
+    let n = 0;
+    for (;;) { const w = d.getDay(); if (w && w !== 6 && ++n >= g) break; d.setDate(d.getDate() + 1); }
+    return d.toISOString().slice(0, 10);
+  };
+  const out = (e.scadenze || []).filter((s) => Number(s.giorni_dalla_consegna) > 0)
+    .map((s) => ({ nome: s.descrizione, da: s.data, a: piu(Number(s.giorni_dalla_consegna)), g: Number(s.giorni_dalla_consegna) }));
+  const dur = Number(e.durata_giorni) || 0;
+  if (dur) out.push({ nome: "Ultimazione lavori", da: e.data_ultimazione, a: lav ? piu(dur) : piu(dur - 1), g: dur });
+  return out;
+}
+
+function modificaConsegna(c, e) {
+  const box = $("#consegna-box");
+  const fisse = (e.scadenze || []).filter((s) => !(Number(s.giorni_dalla_consegna) > 0) && s.data);
+  box.innerHTML = String(html`<div class="consegna-ed">
+    <label class="kv"><span>Consegna lavori</span><input class="input" type="date" id="cons-data" value="${e.data_consegna_lavori || ""}"></label>
+    <div class="caption" id="cons-prev"></div>
+    <div class="consegna-az"><button type="button" class="btn" id="cons-no">Annulla</button><button type="button" class="btn btn-primary" id="cons-ok">Salva e ricalcola</button></div>
+  </div>`);
+  const inp = $("#cons-data"), prev = $("#cons-prev");
+  const aggiorna = () => {
+    const v = inp.value;
+    if (!v) { prev.innerHTML = ""; return; }
+    const sp = spostamentiConsegna(e, v);
+    prev.innerHTML = String(html`${sp.length ? html`<b>Si spostano con la consegna</b><ul class="plain">${sp.map((x) => html`<li>${x.nome} (${x.g} gg): ${x.da ? fmtD(x.da) : "—"} → <b>${fmtD(x.a)}</b></li>`)}</ul>`
+      : html`<div>Nessuna scadenza è espressa in giorni dalla consegna.</div>`}
+      ${fisse.length || e.data_ultimazione ? html`<div>Restano fisse le date scritte nel contratto${!Number(e.durata_giorni) && e.data_ultimazione ? html`, compresa l’ultimazione del ${fmtD(e.data_ultimazione)}` : ""}.</div>` : ""}
+      <div>Il Gantt della commessa parte dalla nuova data e viene ricalcolato.</div>`);
+  };
+  inp.oninput = aggiorna; aggiorna(); inp.focus();
+  $("#cons-no").onclick = () => render();
+  $("#cons-ok").onclick = () => {
+    if (!inp.value) return inp.reportValidity();
+    if (inp.value === e.data_consegna_lavori) return render();
+    guarded(async () => {
+      const r = await api("PUT", `/api/commesse/${c.id}/consegna`, { data: inp.value });
+      toast(`Consegna lavori al ${fmtD(inp.value)}: scadenze aggiornate${r.programmi ? " e Gantt ricalcolato" : ""}.`);
+      render();
+    });
+  };
+}
+
 async function sezioneContratto(sec, ctx) {
   const { c, documenti } = ctx;
   const contr = documenti.filter((d) => d.tipo === "contratto");
@@ -680,7 +729,8 @@ async function sezioneContratto(sec, ctx) {
         <h2 class="card-title">Tempistiche</h2>
         <div class="big-k"><div class="label">Durata lavori</div><div class="big">${e.durata_giorni ? `${e.durata_giorni} giorni` : "—"}</div><div class="caption">${[tg, e.rif_durata].filter(Boolean).join(" · ")}</div></div>
         <div class="kvs">
-          ${riga("Consegna lavori", e.data_consegna_lavori ? fmtD(e.data_consegna_lavori) : "")}
+          <div id="consegna-box"><button type="button" class="kv kv-mod" id="mod-consegna" title="Clicca per cambiare la data di consegna lavori">
+            <span>Consegna lavori</span><strong>${e.data_consegna_lavori ? fmtD(e.data_consegna_lavori) : "—"} <span class="kv-ico">${raw(I.calendar)}</span></strong></button></div>
           ${riga("Ultimazione", e.data_ultimazione ? fmtD(e.data_ultimazione) : "")}
           ${riga("Collaudo entro", e.collaudo_entro)}
           ${riga("Orario cantiere", e.orario_lavoro)}
@@ -699,7 +749,7 @@ async function sezioneContratto(sec, ctx) {
       <section class="card span2">
         <div class="card-head"><h2 class="card-title">Scadenze contrattuali</h2><span class="caption">Diventano i vincoli del Gantt</span></div>
         ${sc.length ? sc.map((s) => html`<div class="scad"><strong>${s.data ? fmtD(s.data) : s.giorni_dalla_consegna ? `+${s.giorni_dalla_consegna} gg` : "—"}</strong>
-          <span>${s.descrizione}${s.pagina ? html` <span class="caption">p. ${s.pagina}</span>` : ""}</span>
+          <span>${s.descrizione}${s.giorni_dalla_consegna ? html` <span class="caption">· ${s.giorni_dalla_consegna} gg dalla consegna</span>` : ""}${s.pagina ? html` <span class="caption">p. ${s.pagina}</span>` : ""}</span>
           <span class="tag ${s.tag[0]}" title="${s.penale || ""}">${s.tag[1]}</span></div>`) : html`<p class="muted" style="margin:0">Nessuna scadenza trovata nel contratto.</p>`}
         <div><button class="btn btn-soft" id="add-scad">+ Aggiungi scadenza</button></div>
       </section>
@@ -713,6 +763,7 @@ async function sezioneContratto(sec, ctx) {
   bind();
   const ril = $("#rileggi");
   if (ril) ril.onclick = () => guarded(async () => { await api("POST", `/api/documenti/${doc.id}/analizza`); render(); });
+  $("#mod-consegna").onclick = () => modificaConsegna(c, e);
   $("#add-scad").onclick = () => drawer("Aggiungi scadenza", html`
     <p class="muted" style="margin:0">Le scadenze del contratto diventano milestone del Gantt alla prossima generazione.</p>
     <label class="field"><span>Descrizione</span><input class="input" name="descrizione" required placeholder="Es. Blocco aule agibile per l’anno scolastico"></label>

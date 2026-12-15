@@ -318,6 +318,15 @@ aside.colonna { gap: 20px; }
 .kvs { display: flex; flex-direction: column; gap: 10px; border-top: .8px solid var(--line); padding-top: 10px; }
 .kv { display: flex; justify-content: space-between; gap: 12px; }
 .kv strong { color: var(--graphite); text-align: right; font-weight: 700; }
+.kv-mod { width: 100%; background: none; border: 0; padding: 4px 6px; margin: -4px -6px; box-sizing: content-box; font: inherit; color: inherit; cursor: pointer; border-radius: var(--radius-md); text-align: left; }
+.kv-mod:hover, .kv-mod:focus-visible { background: var(--orange-tint); }
+.kv-mod strong { display: inline-flex; align-items: center; gap: 6px; }
+.kv-ico svg { width: 15px; height: 15px; color: var(--orange, #e8761c); vertical-align: -2px; }
+.consegna-ed { display: flex; flex-direction: column; gap: 8px; padding: 10px; margin: -4px -6px; border-radius: var(--radius-md); background: var(--orange-tint); }
+.consegna-ed .kv { align-items: center; }
+.consegna-ed .input { width: 160px; }
+.consegna-ed ul { margin: 4px 0; }
+.consegna-az { display: flex; justify-content: flex-end; gap: 8px; }
 .box-err { padding: 10px 12px; border-radius: var(--radius-md); background: var(--danger-soft); font-size: 13px; color: var(--graphite); }
 .box-warn { padding: 10px 12px; border-radius: var(--radius-md); background: var(--warning-soft); font-size: 14px; color: var(--graphite); }
 .scad { display: flex; gap: 14px; align-items: center; padding: 10px 0; border-top: .8px solid var(--line); }
