@@ -734,6 +734,21 @@ async function sezioneContratto(sec, ctx) {
   const penaleBig = pm || peur ? [pm ? `${fmtN(pm, 2)}‰` : "", peur ? `€ ${fmtN(Math.round(peur), 0)}` : ""].filter(Boolean).join(" · ")
     : (e.penali && e.penali[0] && e.penali[0].importo) || "—";
   const tetto = Number(e.penale_tetto_percentuale) || 0;
+  // Tutte le penali, alla pari: quelle del contratto, poi quelle sulle scadenze intermedie
+  const tipoPen = (t) => (/una\s*tantum|forfett/i.test(t) ? "Una tantum" : /giorn|al dì/i.test(t) ? "Al giorno" : /settiman/i.test(t) ? "A settimana" : "");
+  const dividi = (t) => {
+    const m = (t || "").match(/(?:€|euro)\s*[\d.]+(?:,\d+)?|[\d.]+(?:,\d+)?\s*(?:€|euro)|\d+(?:,\d+)?\s*‰/i);
+    if (!m) return { cifra: "", nota: t || "" };
+    const cifra = /‰/.test(m[0]) ? m[0].replace(/\s+/g, "") : `€ ${m[0].replace(/€|euro/gi, "").trim()}`;
+    let nota = (t.slice(0, m.index) + t.slice(m.index + m[0].length)).replace(/^[\s,.;:(/]+|[\s,.;:)]+$/g, "");
+    if (/^(al |per |ogni )?(giorno|dì)$/i.test(nota)) nota = "";
+    return { cifra, nota: nota.charAt(0).toUpperCase() + nota.slice(1) };
+  };
+  const penRighe = (e.penali || []).map((p) => ({ quando: p.descrizione, importo: p.importo, ...dividi(p.importo), tipo: tipoPen(`${p.importo} ${p.descrizione}`), pagina: p.pagina }));
+  if (!penRighe.length && (pm || peur)) penRighe.push({ quando: "Ritardo sull’ultimazione dei lavori", cifra: penaleBig, nota: pm ? "dell’importo netto" : "", tipo: "Al giorno", pagina: 0 });
+  const finale = (t) => /termine final|ultimaz/i.test(t || "");
+  const giaFinale = penRighe.some((r) => finale(r.quando));
+  (e.scadenze || []).filter((s) => s.penale && !(giaFinale && (finale(s.descrizione) || s.data === e.data_ultimazione))).forEach((s) => penRighe.push({ quando: `Ritardo su: ${s.descrizione}`, scadenza: s.data, importo: s.penale, ...dividi(s.penale), tipo: tipoPen(s.penale), pagina: s.pagina }));
   const vecchia = !("oneri_sicurezza" in e) || !("aree_fondazioni" in e);
 
   // Scadenze: consegna, intermedie, ultimazione
@@ -751,15 +766,6 @@ async function sezioneContratto(sec, ctx) {
     ${vecchia ? html`<div class="note info" style="margin-bottom:var(--space-5)">${raw(I.info)}<div style="flex:1">Questo contratto è stato letto con una versione precedente: rileggilo per avere anche ${"oneri_sicurezza" in e ? "le aree delle fondazioni con una scadenza propria (es. le file da consegnare prima)" : "oneri, ribasso, anticipazione, penale giornaliera e aree delle fondazioni con scadenza propria"}.${e.consegna_modificata || e.ultimazione_modificata ? ` ${e.consegna_modificata && e.ultimazione_modificata ? "Le date di consegna e di ultimazione che hai cambiato restano." : e.consegna_modificata ? "La data di consegna che hai cambiato resta." : "La data di ultimazione che hai cambiato resta."}` : ""}</div><button class="btn btn-soft" id="rileggi">${raw(I.refresh)} Rileggi</button></div>` : ""}
     <div class="g3">
       ${fileCard}
-      ${committente || e.appaltatore ? html`<section class="card span3 parti">
-        <div class="parti-main"><div class="label">Committente</div><div class="parti-nome">${committente || "—"}</div></div>
-        <div class="parti-kv">
-          ${e.appaltatore ? html`<div><span class="caption">Appaltatore</span><strong>${e.appaltatore}</strong></div>` : ""}
-          ${e.committente && c.committente && e.committente !== c.committente ? html`<div><span class="caption">Committente nel contratto</span><strong>${e.committente}</strong></div>` : ""}
-          ${e.data_stipula ? html`<div><span class="caption">Stipula</span><strong>${fmtD(e.data_stipula)}</strong></div>` : ""}
-          ${c.luogo ? html`<div><span class="caption">Luogo</span><strong>${c.luogo}</strong></div>` : ""}
-        </div>
-      </section>` : ""}
       <section class="card">
         <h2 class="card-title">Importi</h2>
         <div class="big-k"><div class="label">Importo lavori</div><div class="big">${fmtEur0(e.importo_contrattuale)}</div><div class="caption">${e.rif_importo || ""}</div></div>
@@ -782,15 +788,30 @@ async function sezioneContratto(sec, ctx) {
           ${riga("Orario cantiere", e.orario_lavoro)}
         </div>
       </section>
-      <section class="card top danger">
-        <h2 class="card-title">Penali</h2>
-        <div class="big-k"><div class="label">Per ogni giorno di ritardo</div><div class="big bad">${penaleBig}</div><div class="caption">${[pm ? "dell’importo netto" : "", e.rif_penale].filter(Boolean).join(" · ")}</div></div>
+      <section class="card top parti">
+        <h2 class="card-title">Committente</h2>
+        <div class="big-k"><div class="parti-nome">${committente || "—"}</div></div>
         <div class="kvs">
-          ${riga("Tetto massimo", tetto ? `${fmtN(tetto, 2)}%${e.importo_contrattuale ? ` · € ${fmtN(Math.round((e.importo_contrattuale * tetto) / 100), 0)}` : ""}` : "")}
-          ${riga("Su scadenze intermedie", e.penali_intermedie || ((e.scadenze || []).some((s) => s.penale) ? "Sì" : ""))}
+          ${e.committente && c.committente && e.committente !== c.committente ? riga("Committente nel contratto", e.committente) : ""}
+          ${riga("Appaltatore", e.appaltatore)}
+          ${riga("Stipula", e.data_stipula ? fmtD(e.data_stipula) : "")}
+          ${riga("Luogo", c.luogo)}
         </div>
-        ${e.risoluzione ? html`<div class="box-err">${e.risoluzione}</div>` : ""}
-        ${(e.penali || []).length > (pm ? 0 : 1) ? html`<ul class="plain caption">${(e.penali || []).slice(pm ? 0 : 1, 4).map((p) => html`<li>${p.descrizione}${p.importo ? ` (${p.importo})` : ""}${p.pagina ? ` · p. ${p.pagina}` : ""}</li>`)}</ul>` : ""}
+      </section>
+      <section class="card top danger span3 penali">
+        <div class="card-head"><h2 class="card-title">Penali</h2><span class="caption">${penRighe.length ? plur(penRighe.length, "penale", "penali") + " nel contratto" : ""}${e.rif_penale ? ` · ${e.rif_penale}` : ""}</span></div>
+        ${penRighe.length ? html`<div class="pen-tab">
+          <div class="pen-r pen-h"><span>Quando scatta</span><span>Importo</span><span>Come si applica</span><span>Pag.</span></div>
+          ${penRighe.map((r) => html`<div class="pen-r">
+            <span class="pen-q">${r.quando}${r.scadenza ? html` <span class="caption">· scadenza ${fmtD(r.scadenza)}</span>` : ""}</span>
+            <span class="pen-i"><strong>${r.cifra || r.importo || "—"}</strong>${r.cifra && r.nota ? html`<span class="caption">${r.nota}</span>` : ""}</span>
+            <span>${r.tipo ? html`<span class="tag ${r.tipo === "Una tantum" ? "warn" : "err"}">${r.tipo}</span>` : html`<span class="caption">—</span>`}</span>
+            <span class="caption">${r.pagina ? `p. ${r.pagina}` : ""}</span></div>`)}
+        </div>` : html`<p class="muted" style="margin:0">Nessuna penale trovata nel contratto.</p>`}
+        ${tetto || e.risoluzione ? html`<div class="pen-foot">
+          ${tetto ? html`<div><span class="caption">Tetto massimo delle penali</span><strong>${fmtN(tetto, 2)}%${e.importo_contrattuale ? ` · € ${fmtN(Math.round((e.importo_contrattuale * tetto) / 100), 0)}` : ""}</strong></div>` : ""}
+          ${e.risoluzione ? html`<div class="box-err">${e.risoluzione}</div>` : ""}
+        </div>` : ""}
       </section>
       <section class="card span2">
         <div class="card-head"><h2 class="card-title">Scadenze contrattuali</h2><span class="caption">Diventano i vincoli del Gantt</span></div>
