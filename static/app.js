@@ -665,7 +665,8 @@ async function sezioneContratto(sec, ctx) {
   const doc = contr.find((d) => d.stato === "analizzato") || contr[contr.length - 1];
   let e = {};
   if (doc && doc.stato === "analizzato") e = (await api("GET", `/api/documenti/${doc.id}`)).estratto || {};
-  const sotto = [e.oggetto || c.note, c.committente || e.committente ? `Committente: ${c.committente || e.committente}` : ""].filter(Boolean).join(" · ");
+  const sotto = e.oggetto || c.note || "";
+  const committente = c.committente || e.committente || "";
   testata(intestazione({
     eyebrow: `Commessa ${sigla(c)}`, titolo: titoloCommessa(c), sotto,
     azioni: html`<a class="btn btn-primary btn-lg" href="#/c/${c.id}/documenti">Avanti: documenti →</a>`,
@@ -750,6 +751,15 @@ async function sezioneContratto(sec, ctx) {
     ${vecchia ? html`<div class="note info" style="margin-bottom:var(--space-5)">${raw(I.info)}<div style="flex:1">Questo contratto è stato letto con una versione precedente: rileggilo per avere anche ${"oneri_sicurezza" in e ? "le aree delle fondazioni con una scadenza propria (es. le file da consegnare prima)" : "oneri, ribasso, anticipazione, penale giornaliera e aree delle fondazioni con scadenza propria"}.${e.consegna_modificata || e.ultimazione_modificata ? ` ${e.consegna_modificata && e.ultimazione_modificata ? "Le date di consegna e di ultimazione che hai cambiato restano." : e.consegna_modificata ? "La data di consegna che hai cambiato resta." : "La data di ultimazione che hai cambiato resta."}` : ""}</div><button class="btn btn-soft" id="rileggi">${raw(I.refresh)} Rileggi</button></div>` : ""}
     <div class="g3">
       ${fileCard}
+      ${committente || e.appaltatore ? html`<section class="card span3 parti">
+        <div class="parti-main"><div class="label">Committente</div><div class="parti-nome">${committente || "—"}</div></div>
+        <div class="parti-kv">
+          ${e.appaltatore ? html`<div><span class="caption">Appaltatore</span><strong>${e.appaltatore}</strong></div>` : ""}
+          ${e.committente && c.committente && e.committente !== c.committente ? html`<div><span class="caption">Committente nel contratto</span><strong>${e.committente}</strong></div>` : ""}
+          ${e.data_stipula ? html`<div><span class="caption">Stipula</span><strong>${fmtD(e.data_stipula)}</strong></div>` : ""}
+          ${c.luogo ? html`<div><span class="caption">Luogo</span><strong>${c.luogo}</strong></div>` : ""}
+        </div>
+      </section>` : ""}
       <section class="card">
         <h2 class="card-title">Importi</h2>
         <div class="big-k"><div class="label">Importo lavori</div><div class="big">${fmtEur0(e.importo_contrattuale)}</div><div class="caption">${e.rif_importo || ""}</div></div>

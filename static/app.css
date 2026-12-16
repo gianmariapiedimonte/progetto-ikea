@@ -606,3 +606,9 @@ aside.colonna { gap: 20px; }
 .pl-zona label { display: flex; flex-direction: column; gap: 2px; } .pl-zona label .input { height: 34px; padding: 0 6px; min-width: 0; }
 .pl-bottoni { display: flex; gap: 8px; flex-wrap: wrap; } .pl-bottoni:empty { display: none; }
 .pl-zona label { min-width: 0; } .pl-zona label .input { width: 100%; box-sizing: border-box; font-size: 12px; } .pl-zona .pl-z-nome { grid-column: 1 / 4; width: 100%; box-sizing: border-box; }
+
+.card.parti { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap; padding: 16px 22px; }
+.parti-nome { font-size: 22px; line-height: 28px; font-weight: 600; color: var(--graphite); }
+.parti-kv { display: flex; gap: 28px; flex-wrap: wrap; }
+.parti-kv > div { display: flex; flex-direction: column; gap: 2px; }
+.parti-kv strong { color: var(--graphite); }
