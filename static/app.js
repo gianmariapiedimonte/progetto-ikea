@@ -731,10 +731,9 @@ async function sezioneContratto(sec, ctx) {
   const tg = { naturali_consecutivi: "naturali e consecutivi", lavorativi: "lavorativi", non_specificato: "" }[e.tipo_giorni] || "";
   const pm = Number(e.penale_giornaliera_permille) || 0;
   const peur = Number(e.penale_giornaliera_euro) || (pm && e.importo_contrattuale ? (e.importo_contrattuale * pm) / 1000 : 0);
-  const penaleBig = pm || peur ? [pm ? `${fmtN(pm, 2)}‰` : "", peur ? `€ ${fmtN(Math.round(peur), 0)}` : ""].filter(Boolean).join(" · ")
-    : (e.penali && e.penali[0] && e.penali[0].importo) || "—";
   const tetto = Number(e.penale_tetto_percentuale) || 0;
   // Tutte le penali, alla pari: quelle del contratto, poi quelle sulle scadenze intermedie
+  const eur = (n) => { const c = Math.round(n * 100); return `€ ${String(Math.floor(c / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ".")},${String(c % 100).padStart(2, "0")}`; };
   const tipoPen = (t) => (/una\s*tantum|forfett/i.test(t) ? "Una tantum" : /giorn|al dì/i.test(t) ? "Al giorno" : /settiman/i.test(t) ? "A settimana" : "");
   const dividi = (t) => {
     const m = (t || "").match(/(?:€|euro)\s*[\d.]+(?:,\d+)?|[\d.]+(?:,\d+)?\s*(?:€|euro)|\d+(?:,\d+)?\s*‰/i);
@@ -745,7 +744,7 @@ async function sezioneContratto(sec, ctx) {
     return { cifra, nota: nota.charAt(0).toUpperCase() + nota.slice(1) };
   };
   const penRighe = (e.penali || []).map((p) => ({ quando: p.descrizione, importo: p.importo, ...dividi(p.importo), tipo: tipoPen(`${p.importo} ${p.descrizione}`), pagina: p.pagina }));
-  if (!penRighe.length && (pm || peur)) penRighe.push({ quando: "Ritardo sull’ultimazione dei lavori", cifra: penaleBig, nota: pm ? "dell’importo netto" : "", tipo: "Al giorno", pagina: 0 });
+  if (!penRighe.length && (pm || peur)) penRighe.push({ quando: "Ritardo sull’ultimazione dei lavori", cifra: peur ? eur(peur) : `${fmtN(pm, 2)}‰`, nota: pm ? "dell’importo netto" : "", tipo: "Al giorno", pagina: 0 });
   const finale = (t) => /termine final|ultimaz/i.test(t || "");
   const giaFinale = penRighe.some((r) => finale(r.quando));
   (e.scadenze || []).filter((s) => s.penale && !(giaFinale && (finale(s.descrizione) || s.data === e.data_ultimazione))).forEach((s) => penRighe.push({ quando: `Ritardo su: ${s.descrizione}`, scadenza: s.data, importo: s.penale, ...dividi(s.penale), tipo: tipoPen(s.penale), pagina: s.pagina }));
@@ -798,6 +797,23 @@ async function sezioneContratto(sec, ctx) {
           ${riga("Luogo", c.luogo)}
         </div>
       </section>
+      <section class="card span3 scadenze">
+        <div class="card-head"><h2 class="card-title">Scadenze contrattuali</h2><span class="caption">Diventano le milestone del Gantt</span></div>
+        ${sc.length ? html`<div class="sc-tab">
+          <div class="sc-r sc-h"><span>Data</span><span>Scadenza</span><span>Come si conta</span><span>Se non la rispetti</span><span>Pag.</span></div>
+          ${sc.map((s) => { const pen = s.penale ? dividi(s.penale) : null, ult = s.descrizione === "Ultimazione di tutte le opere", ini = s.tag[1] === "Inizio";
+            return html`<div class="sc-r ${ini ? "sc-ini" : ""}">
+            <strong class="sc-d">${s.data ? fmtD(s.data) : s.giorni_dalla_consegna ? `+${s.giorni_dalla_consegna} gg` : "—"}</strong>
+            <span class="sc-n">${s.descrizione}</span>
+            <span class="caption">${ini ? "Inizio dei lavori" : s.giorni_dalla_consegna ? `${s.giorni_dalla_consegna} giorni dalla consegna` : "Data fissa"}</span>
+            <span>${ini ? html`<span class="tag info">Inizio</span>`
+              : pen && pen.cifra ? html`<span class="sc-pen">${pen.cifra}</span> <span class="tag ${tipoPen(s.penale) === "Una tantum" ? "warn" : "err"}">${tipoPen(s.penale) || "Penale"}</span>`
+              : ult && (pm || peur) ? html`<span class="sc-pen">${peur ? eur(peur) : `${fmtN(pm, 2)}‰`}</span> <span class="tag err">Al giorno</span>`
+              : s.penale ? html`<span class="tag warn" title="${s.penale}">Penale ${corta(s.penale)}</span>` : html`<span class="tag err">Vincolante</span>`}</span>
+            <span class="caption">${s.pagina ? `p. ${s.pagina}` : ""}</span></div>`; })}
+        </div>` : html`<p class="muted" style="margin:0">Nessuna scadenza trovata nel contratto.</p>`}
+        <div><button class="btn btn-soft" id="add-scad">+ Aggiungi scadenza</button></div>
+      </section>
       <section class="card top danger span3 penali">
         <div class="card-head"><h2 class="card-title">Penali</h2><span class="caption">${penRighe.length ? plur(penRighe.length, "penale", "penali") + " nel contratto" : ""}${e.rif_penale ? ` · ${e.rif_penale}` : ""}</span></div>
         ${penRighe.length ? html`<div class="pen-tab">
@@ -813,16 +829,9 @@ async function sezioneContratto(sec, ctx) {
           ${e.risoluzione ? html`<div class="box-err">${e.risoluzione}</div>` : ""}
         </div>` : ""}
       </section>
-      <section class="card span2">
-        <div class="card-head"><h2 class="card-title">Scadenze contrattuali</h2><span class="caption">Diventano i vincoli del Gantt</span></div>
-        ${sc.length ? sc.map((s) => html`<div class="scad"><strong>${s.data ? fmtD(s.data) : s.giorni_dalla_consegna ? `+${s.giorni_dalla_consegna} gg` : "—"}</strong>
-          <span>${s.descrizione}${s.giorni_dalla_consegna ? html` <span class="caption">· ${s.giorni_dalla_consegna} gg dalla consegna</span>` : ""}${s.pagina ? html` <span class="caption">p. ${s.pagina}</span>` : ""}</span>
-          <span class="tag ${s.tag[0]}" title="${s.penale || ""}">${s.tag[1]}</span></div>`) : html`<p class="muted" style="margin:0">Nessuna scadenza trovata nel contratto.</p>`}
-        <div><button class="btn btn-soft" id="add-scad">+ Aggiungi scadenza</button></div>
-      </section>
-      <section class="card">
-        <h2 class="card-title">Vincoli contrattuali</h2>
-        ${(e.vincoli_esecutivi || []).length ? e.vincoli_esecutivi.map((v) => html`<div class="box-warn">${v.descrizione}${v.pagina ? html` <span class="caption">p. ${v.pagina}</span>` : ""}</div>`)
+      <section class="card span3">
+        <div class="card-head"><h2 class="card-title">Vincoli contrattuali</h2><span class="caption">Orari, accessi e condizioni da rispettare in cantiere</span></div>
+        ${(e.vincoli_esecutivi || []).length ? html`<div class="vinc-grid">${e.vincoli_esecutivi.map((v) => html`<div class="box-warn">${v.descrizione}${v.pagina ? html` <span class="caption">p. ${v.pagina}</span>` : ""}</div>`)}</div>`
           : html`<p class="muted" style="margin:0">Nessun vincolo esecutivo indicato.</p>`}
       </section>
       ${e.dati_mancanti && e.dati_mancanti.length ? html`<div class="note warn span3">${raw(I.alert)}<div><b>Dati non presenti nel contratto</b><ul class="plain">${e.dati_mancanti.map((x) => html`<li>${x}</li>`)}</ul></div></div>` : ""}

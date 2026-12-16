@@ -619,3 +619,12 @@ aside.colonna { gap: 20px; }
 .pen-foot > div:first-child { display: flex; flex-direction: column; } .pen-foot strong { color: var(--graphite); }
 .pen-foot .box-err { flex: 1 1 320px; }
 @media (max-width: 760px) { .pen-r { grid-template-columns: 1fr 1fr; } .pen-h { display: none; } }
+.sc-tab { display: flex; flex-direction: column; }
+.sc-r { display: grid; grid-template-columns: 110px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.2fr) 52px; gap: 16px; align-items: center; padding: 11px 0; border-top: .8px solid var(--line); }
+.sc-h { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted, #6b6b6b); padding: 0 0 8px; border-top: 0; font-weight: 600; }
+.sc-d { color: var(--graphite); font-variant-numeric: tabular-nums; }
+.sc-n { color: var(--graphite); }
+.sc-pen { color: var(--danger); font-weight: 700; }
+.sc-ini .sc-d, .sc-ini .sc-n { color: var(--info); }
+.vinc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+@media (max-width: 760px) { .sc-r { grid-template-columns: 90px 1fr; } .sc-h { display: none; } }
