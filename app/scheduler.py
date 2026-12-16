@@ -91,6 +91,14 @@ def durata(att: dict) -> int:
     return max(int(d), 1)
 
 
+def _a_cadenza(a: dict, b: dict) -> bool:
+    """Due lavorazioni sugli stessi elementi, una dietro l'altra (es. magrone e armatura dei plinti):
+    stessa unità di misura e quantità quasi uguali. Chi segue non può finire prima di chi la precede."""
+    qa, qb = a.get("quantita") or 0, b.get("quantita") or 0
+    ua, ub = (a.get("um") or "").strip().lower(), (b.get("um") or "").strip().lower()
+    return qa > 0 and qb > 0 and ua == ub and 0.8 <= qa / qb <= 1.25
+
+
 def _ordine_topologico(ids: list[str], preds: dict[str, list[dict]]) -> list[str]:
     succ: dict[str, list[str]] = {i: [] for i in ids}
     grado = {i: 0 for i in ids}
@@ -127,11 +135,14 @@ def calcola(piano: dict, parametri: dict, data_inizio: date, scadenza_finale: da
     avvisi: list[str] = []
 
     preds: dict[str, list[dict]] = {}
+    cadenza: set[tuple[str, str]] = set()  # legami SS tra lavorazioni a cadenza sugli stessi elementi
     for a in attivita:
         validi = []
         for p in a.get("predecessori", []) or []:
             if p.get("id") in per_id and p["id"] != a["id"]:
                 validi.append({"id": p["id"], "tipo": p.get("tipo") or "FS", "ritardo_giorni": int(p.get("ritardo_giorni") or 0)})
+                if validi[-1]["tipo"] == "SS" and _a_cadenza(per_id[p["id"]], a):
+                    cadenza.add((p["id"], a["id"]))
             else:
                 avvisi.append(f"{a['id']}: predecessore «{p.get('id')}» inesistente, ignorato.")
         preds[a["id"]] = validi
@@ -163,6 +174,8 @@ def calcola(piano: dict, parametri: dict, data_inizio: date, scadenza_finale: da
             lag = p["ritardo_giorni"]
             if p["tipo"] == "SS":
                 s = max(s, es[p["id"]] + lag)
+                if (p["id"], i) in cadenza:  # e finisce dopo chi la precede, con lo stesso sfasamento
+                    s = max(s, ef[p["id"]] + lag - d + 1)
             elif p["tipo"] == "FF":
                 s = max(s, ef[p["id"]] + lag - d + 1)
             else:
@@ -186,6 +199,8 @@ def calcola(piano: dict, parametri: dict, data_inizio: date, scadenza_finale: da
             lag = p["ritardo_giorni"]
             if p["tipo"] == "SS":
                 f = min(f, ls[s_id] - lag + d - 1)
+                if (i, s_id) in cadenza:
+                    f = min(f, lf[s_id] - lag)
             elif p["tipo"] == "FF":
                 f = min(f, lf[s_id] - lag)
             else:
@@ -227,6 +242,8 @@ def calcola(piano: dict, parametri: dict, data_inizio: date, scadenza_finale: da
             ls_s = n - per_id[s_id]["durata_giorni"] + 1
             lag = p["ritardo_giorni"]
             f = ls_s - lag + d - 1 if p["tipo"] == "SS" else n - lag if p["tipo"] == "FF" else ls_s - 1 - lag
+            if (i, s_id) in cadenza:
+                f = min(f, n - lag)
             if best is None or f < best[0]:
                 best = (f, nome)
         lf2[i] = best

@@ -107,3 +107,17 @@ def test_inizio_minimo_e_fine_entro_dalle_milestone():
     assert per["B"]["fine_entro"] == "2026-03-20"
     assert per["B"]["fine_entro_per"] == "Fine B"
     assert per["A"]["fine_entro"] == "2026-03-18"
+
+
+def test_lavorazioni_a_cadenza_chi_segue_non_finisce_prima():
+    # Magrone 50 plinti in 10 giorni, armatura degli stessi 50 plinti in 6: l'armatura parte un giorno
+    # dopo ma non può finire prima del magrone (si armano i plinti dove c'è già il magrone)
+    m = {**att("M", 10), "quantita": 50, "um": "n"}
+    a = {**att("A", 6, [("M", "SS", 1)]), "quantita": 50, "um": "n"}
+    altra = att("X", 2, [("M", "SS", 0)])  # senza quantità: resta un normale inizio-inizio
+    r = calcola(piano(m, a, altra), {}, date(2026, 3, 2))
+    x = {v["id"]: v for v in r["attivita"]}
+    assert x["M"]["fine"] == "2026-03-13"
+    assert x["A"]["fine"] == "2026-03-16"  # un giorno lavorativo dopo il magrone
+    assert x["A"]["inizio"] == "2026-03-09"
+    assert x["X"]["inizio"] == "2026-03-02" and x["X"]["fine"] == "2026-03-03"

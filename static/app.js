@@ -1484,8 +1484,11 @@ function cpmFondazioni(piano, giorni, fondIds, sim, durate = {}) {
       const id = map(p.id); if (visti.has(id)) return; visti.add(id);
       preds.push(id === "FOND" ? { id, tipo: "FS", ritardo_giorni: 0 } : p);   // dopo le fondazioni: a fondazioni finite
     });
-    return { id: a.id, dur: durate[a.id] ?? a.durata_giorni, preds };
+    return { id: a.id, dur: durate[a.id] ?? a.durata_giorni, preds, q: a.quantita || 0, um: (a.um || "").trim().toLowerCase() };
   });
+  const perId = Object.fromEntries(att.map((a) => [a.id, a]));
+  // stesso criterio del server: lavorazioni a cadenza sugli stessi elementi, chi segue finisce dopo
+  const cadenza = (pr, a) => pr && pr.q > 0 && a.q > 0 && pr.um === a.um && pr.q / a.q >= 0.8 && pr.q / a.q <= 1.25;
   const es = {}, ef = {};
   const i0 = idx(sim.giorni[0].g), i1 = idx(sim.fine);
   es.FOND = i0; ef.FOND = i1;
@@ -1498,6 +1501,7 @@ function cpmFondazioni(piano, giorni, fondIds, sim, durate = {}) {
         if (!(p.id in es)) return;
         const lag = p.ritardo_giorni || 0;
         s = Math.max(s, p.tipo === "SS" ? es[p.id] + lag : p.tipo === "FF" ? ef[p.id] + lag - a.dur + 1 : ef[p.id] + 1 + lag);
+        if (p.tipo === "SS" && cadenza(perId[p.id], a)) s = Math.max(s, ef[p.id] + lag - a.dur + 1);
       });
       if (s !== es[a.id]) { es[a.id] = s; ef[a.id] = s + a.dur - 1; cambiato = true; }
     });
