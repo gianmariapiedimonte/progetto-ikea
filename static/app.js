@@ -2002,6 +2002,27 @@ const FASI_FONDAZIONI = [
 ];
 
 const faseDi = (piano, a) => piano.fasi.find((f) => f.codice === a.fase);
+
+// Macroaree delle schede: le fasi del Gantt si raccolgono in poche voci generali; dentro ogni
+// macroarea le lavorazioni restano divise per fase.
+const MACROAREE = [
+  { k: "cant", nome: "CANTIERIZZAZIONE", re: /preavvio|cantier|allestim|qualit|coordinam|demoliz|provvisional|smantell|bonific|rilievi|tracciam/i },
+  { k: "fond", nome: "FONDAZIONI: PLINTI E TRAVI", re: /fondaz/i },
+  { k: "strutt", nome: "STRUTTURE E COPERTURE", re: /strutt|calcestruzz|c\.\s?a\.|carpenter|solai|pilastr|prefabbric|copertur|impermeab|isolam|lattoner/i },
+  { k: "involucro", nome: "INVOLUCRO ED ESTERNI", re: /serrament|infiss|facciat|\befc\b|fabbro|estern|recinz|pergol|frangisol|sistemazion|verde/i },
+  { k: "fin", nome: "FINITURE INTERNE", re: /murat|paret|cartongess|controsoff|massett|sottofond|paviment|rivestim|finitur|falegnam|vetr|tinteggi|intonac|impiant|elettric|meccanic|idraul/i },
+  { k: "collaudi", nome: "CONTROLLI E COLLAUDI", re: /collaud|controll|consegn|smobil|pulizi|verific|prove\b|certificaz/i },
+];
+function macroDi(fase, codice) {
+  const n = (fase && fase.nome) || "";
+  // «Controlli, collaudi, consegne…» va in fondo anche se nomina altro; «Preavvio… qualità» resta cantierizzazione;
+  // «Demolizioni e strutture provvisionali»: la cantierizzazione vince sulle strutture
+  const ultima = MACROAREE[MACROAREE.length - 1];
+  if (ultima.re.test(n) && !/preavvio|cantierizz|allestim/i.test(n)) return ultima.k;
+  const m = MACROAREE.find((x) => x.re.test(n));
+  return m ? m.k : codice;
+}
+
 function isFondazione(piano, a) {
   const f = faseDi(piano, a);
   return /fondaz|plint|magron|armatub|cordol|trav[ei] (rovesc|di collegamento|di fondazione)/i.test(`${a.nome} ${f ? f.nome : ""}`);
@@ -2065,13 +2086,15 @@ async function sezioneLavorazioni(sec, ctx) {
   // Le lavorazioni di plinti e travi formano una macroarea sola, in qualunque fase del Gantt si trovino
   const FOND = "fond";
   const inFond = (x) => isFondazione(piano, x);
-  const areaDi = (x) => (inFond(x) ? FOND : x.fase);
-  const aree = [];
-  [...att].sort((x, y) => x.inizio.localeCompare(y.inizio)).forEach((x) => { const k = areaDi(x); if (!aree.includes(k)) aree.push(k); });
+  const areaDi = (x) => (inFond(x) ? FOND : macroDi(faseDi(piano, x), x.fase));
+  const ordineMacro = MACROAREE.map((m) => m.k);
   const ordineFasi = Object.fromEntries(piano.fasi.map((f, i) => [f.codice, i]));
-  const primoFond = att.find(inFond);
-  aree.sort((x, y) => (ordineFasi[x === FOND ? primoFond.fase : x] ?? 99) - (ordineFasi[y === FOND ? primoFond.fase : y] ?? 99) || (x === FOND ? 1 : y === FOND ? -1 : 0));
+  const aree = [...new Set(att.map(areaDi))].sort((x, y) => {
+    const ix = ordineMacro.indexOf(x), iy = ordineMacro.indexOf(y);
+    return (ix < 0 ? 50 + (ordineFasi[x] ?? 0) : ix) - (iy < 0 ? 50 + (ordineFasi[y] ?? 0) : iy);
+  });
   const attDi = (k) => att.filter((x) => areaDi(x) === k);
+  const conImpianti = att.some((x) => areaDi(x) === "fin" && /impiant/i.test((faseDi(piano, x) || {}).nome || ""));
   const areaKey = `area-${prog.id}`;
   const salvata = sessionStorage.getItem(areaKey);
   const aperta = salvata === "" ? "" : aree.includes(salvata) ? salvata : areaDi(a);
@@ -2081,7 +2104,18 @@ async function sezioneLavorazioni(sec, ctx) {
     attDi(k).forEach((x) => { const n = nomeLav(x); if (!m.has(n)) m.set(n, []); m.get(n).push(x); });
     return [...m.values()];
   };
-  const nomeArea = (k) => (k === FOND ? "FONDAZIONI: PLINTI E TRAVI" : (piano.fasi.find((f) => f.codice === k) || { nome: k }).nome);
+  const nomeArea = (k) => {
+    const m = MACROAREE.find((x) => x.k === k);
+    if (m) return k === "fin" && conImpianti ? "FINITURE E IMPIANTI" : m.nome;
+    return ((piano.fasi.find((f) => f.codice === k) || { nome: k }).nome).toUpperCase();
+  };
+  // dentro la macroarea le lavorazioni restano divise per le fasi del Gantt
+  const gruppiArea = (k) => {
+    const out = new Map();
+    voci(k).forEach((g) => { const f = k === FOND ? "" : g[0].fase; if (!out.has(f)) out.set(f, []); out.get(f).push(g); });
+    return [...out.entries()].sort((x, y) => (ordineFasi[x[0]] ?? 0) - (ordineFasi[y[0]] ?? 0));
+  };
+  const chipLav = (g) => html`<a class="lav-chip ${g.some((x) => x.id === a.id) ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(g[0].id)}"><span class="dot ${g.some((x) => x.critica) ? "crit" : ""}"></span>${nomeLav(g[0])}</a>`;
   const passi = scheda && scheda.passi && scheda.passi.length ? scheda.passi
     : [{ titolo: nomeLav(a), operaio: a.descrizione || "Descrizione non disponibile.", tecnico: a.note || a.descrizione || "" }];
   const passoKey = `passo-${prog.id}-${a.id}`;
@@ -2097,8 +2131,9 @@ async function sezioneLavorazioni(sec, ctx) {
     <section class="card macro">
       <div class="macro-head"><span class="label">Lavorazioni della commessa · scegli una macroarea</span><a href="#/c/${c.id}/programma">← Torna al Gantt</a></div>
       <div class="chips">${aree.map((k) => { const n = voci(k).length, on = k === aperta;
-        return html`<button class="macro-btn ${on ? "on" : ""} ${k === FOND ? "fond" : ""}" data-area="${k}" aria-expanded="${on}"><span>${on ? "▾" : "▸"}</span>${nomeArea(k)}${k === FOND ? "" : html`<span class="cnt">${n} ${n === 1 ? "lavorazione" : "lavorazioni"}</span>`}</button>`; })}</div>
-      ${aree.includes(aperta) ? html`<div class="lav-list">${aperta === FOND ? html`<span class="label lav-lab">Lavorazioni</span>` : ""}${voci(aperta).map((g) => html`<a class="lav-chip ${g.some((x) => x.id === a.id) ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(g[0].id)}"><span class="dot ${g.some((x) => x.critica) ? "crit" : ""}"></span>${nomeLav(g[0])}</a>`)}</div>` : ""}
+        return html`<button class="macro-btn ${on ? "on" : ""} ${k === FOND ? "fond" : ""}" data-area="${k}" aria-expanded="${on}"><span>${on ? "▾" : "▸"}</span>${nomeArea(k)}</button>`; })}</div>
+      ${aree.includes(aperta) ? html`<div class="lav-gruppi">${gruppiArea(aperta).map(([f, gg]) => html`<div class="lav-list">
+        <span class="label lav-lab">${f ? (piano.fasi.find((x) => x.codice === f) || { nome: "Lavorazioni" }).nome : "Lavorazioni"}</span>${gg.map(chipLav)}</div>`)}</div>` : ""}
     </section>
     <div class="g3" style="margin-top:var(--space-5)">
       <div class="span2 colonna">
