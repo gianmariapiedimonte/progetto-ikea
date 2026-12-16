@@ -1263,6 +1263,7 @@ async function contrattoDi(documenti) {
 
 // Aree o file delle fondazioni con un proprio termine nel contratto (estratte da Claude; in
 // mancanza, scadenze che nominano file, aree, zone o settori)
+const RE_FILE = /\s*[-–·,(]?\s*\b(?:fil[aeo])\s*\d+\s*(?:[-–÷/]\s*\d+)?(?:\s*(?:e|\+)\s*bordo)?\s*\)?/gi;
 const RE_AREA = /\bfil[ae]\s*\d|\bare[ae]\b|\bzon[ae]\b|\bsettor[ei]\b|\blott[oi]\b/i;
 function areeContratto(e) {
   if (!e) return [];
@@ -1293,16 +1294,6 @@ function zoneIniziali(aree, tot, dal) {
   return aree.map((a, i) => ({ nome: a.nome, n: Math.round((tot * (i + 1)) / aree.length) - Math.round((tot * i) / aree.length), dal, entro: a.entro, ...(a.pagina ? { pagina: a.pagina } : {}) }));
 }
 
-// Serie delle fondazioni per le schede: quelle del pannello se impostate, poi le aree del contratto
-function serieFondazioni(prog, contratto) {
-  const salvati = prog.piano.plinti && prog.piano.plinti.parametri;
-  const locali = JSON.parse(localStorage.getItem(plintiKey(prog)) || "null");
-  const zone = ((locali || salvati || {}).zone || []).filter((z) => z.nome);
-  if (zone.length) return { fonte: "pannello", serie: zone.map((z) => ({ nome: z.nome, n: Number(z.n) || 0, ml: Number(z.ml) || 0, dal: z.dal || "", entro: z.entro || "" })) };
-  const aree = areeContratto(contratto);
-  if (aree.length) return { fonte: "contratto", serie: aree.map((a) => ({ nome: a.nome, n: 0, ml: 0, dal: "", entro: a.entro, pagina: a.pagina })) };
-  return { fonte: "", serie: [{ nome: "Tutte le fondazioni", n: 0, ml: 0, dal: "", entro: "" }] };
-}
 
 // Rese per persona (plinti, attacchi) e per squadra di riferimento (travi), in unità al giorno
 function reseFond(p) {
@@ -2049,20 +2040,22 @@ async function sezioneLavorazioni(sec, ctx) {
   const fase = faseDi(piano, a);
   const aud = localStorage.getItem("pubblico") || "op";
   const fond = isFondazione(piano, a);
+  // Nelle fondazioni le stesse lavorazioni ripetute per file diverse (File 12-8, File 7-1…) sono una voce sola
+  const nomeLav = (x) => (isFondazione(piano, x) ? x.nome.replace(RE_FILE, "").trim() || x.nome : x.nome);
+  const gruppo = fond ? att.filter((x) => isFondazione(piano, x) && nomeLav(x) === nomeLav(a)) : [a];
+  const gInizio = gruppo.reduce((m, x) => (x.inizio < m ? x.inizio : m), a.inizio);
+  const gFine = gruppo.reduce((m, x) => (x.fine > m ? x.fine : m), a.fine);
   const cap = fond ? capitoloDi(a) : null;
   let scheda = null;
-  const [sch, contratto] = await Promise.all([
-    api("GET", `/api/programmi/${prog.id}/schede/${encodeURIComponent(a.id)}`).catch(() => null),
-    contrattoDi(documenti),
-  ]);
+  const sch = await api("GET", `/api/programmi/${prog.id}/schede/${encodeURIComponent(a.id)}`).catch(() => null);
   if (sch) scheda = sch.scheda;
 
   const rif = (scheda && scheda.riferimenti) || (a.voci_cme.length ? `voci CME ${a.voci_cme.slice(0, 3).join(", ")}${a.voci_cme.length > 3 ? "…" : ""}` : "");
   testata(html`<div class="intesta">
     <div class="intesta-txt">
       <div class="eyebrow">${sigla(c)} · Lavorazione ${idx + 1} di ${att.length}${fase ? ` · ${fase.nome}` : ""}</div>
-      <h1 class="titolo forte">${a.nome}</h1>
-      <div class="sotto">${fmtD(a.inizio)} – ${fmtD(a.fine)} · ${a.persone || "—"} operai${rif ? ` · ${rif}` : ""}${a.critica ? html` · <strong class="bad">percorso critico</strong>` : ""}</div>
+      <h1 class="titolo forte">${nomeLav(a)}</h1>
+      <div class="sotto">${fmtD(gInizio)} – ${fmtD(gFine)} · ${a.persone || "—"} operai${rif ? ` · ${rif}` : ""}${a.critica ? html` · <strong class="bad">percorso critico</strong>` : ""}</div>
     </div>
     <div class="pubblico"><span class="caption">Mostra la scheda per</span>
       <div class="chips">${PUBBLICO.map(([k, l]) => html`<button class="pill ${aud === k ? "on" : ""}" data-aud="${k}">${l}</button>`)}</div></div>
@@ -2082,25 +2075,15 @@ async function sezioneLavorazioni(sec, ctx) {
   const areaKey = `area-${prog.id}`;
   const salvata = sessionStorage.getItem(areaKey);
   const aperta = salvata === "" ? "" : aree.includes(salvata) ? salvata : areaDi(a);
-  // la macroarea delle fondazioni si divide nelle serie (aree o file con un termine proprio)
+  // voci della macroarea: lavorazioni con lo stesso nome (a meno della fila) raggruppate, in ordine di inizio
+  const voci = (k) => {
+    const m = new Map();
+    attDi(k).forEach((x) => { const n = nomeLav(x); if (!m.has(n)) m.set(n, []); m.get(n).push(x); });
+    return [...m.values()];
+  };
   const nomeArea = (k) => (k === FOND ? "FONDAZIONI: PLINTI E TRAVI" : (piano.fasi.find((f) => f.codice === k) || { nome: k }).nome);
-  const sf = serieFondazioni(prog, contratto);
-  const serieKey = `serie-${prog.id}`;
-  const iSerie = Math.min(Number(sessionStorage.getItem(serieKey) || 0), Math.max(0, sf.serie.length - 1));
-  const serie = sf.serie[iSerie];
-  let simSerie = null;
-  if (fond && sf.fonte === "pannello") {
-    try {
-      const giorni = (await api("GET", `/api/programmi/${prog.id}/avanzamento`)).giorni_lavorativi;
-      const ult = parseD(giorni[giorni.length - 1]);
-      for (let d = new Date(ult); giorni.length < 900;) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() % 6) giorni.push(d.toISOString().slice(0, 10)); }
-      simSerie = simulaPlinti(parametriPlinti(prog), giorni).serie[iSerie] || null;
-    } catch { /* senza calendario niente previsione */ }
-  }
-  const nomeSerie = (z) => `Fondazioni plinti e travi · ${z.nome}`;
-  const infoSerie = (z) => [z.n ? plur(z.n, "plinto", "plinti") : "", z.ml ? `${fmtN(z.ml, 0)} m di travi` : "", z.entro ? `entro il ${fmtD(z.entro)}` : ""].filter(Boolean).join(" · ");
   const passi = scheda && scheda.passi && scheda.passi.length ? scheda.passi
-    : [{ titolo: a.nome, operaio: a.descrizione || "Descrizione non disponibile.", tecnico: a.note || a.descrizione || "" }];
+    : [{ titolo: nomeLav(a), operaio: a.descrizione || "Descrizione non disponibile.", tecnico: a.note || a.descrizione || "" }];
   const passoKey = `passo-${prog.id}-${a.id}`;
   let passo = Math.min(Number(sessionStorage.getItem(passoKey) || 0), passi.length - 1);
   const testoPasso = (p) => (aud === "at" ? p.tecnico || p.operaio : p.operaio);
@@ -2113,29 +2096,13 @@ async function sezioneLavorazioni(sec, ctx) {
   sec.innerHTML = String(html`
     <section class="card macro">
       <div class="macro-head"><span class="label">Lavorazioni della commessa · scegli una macroarea</span><a href="#/c/${c.id}/programma">← Torna al Gantt</a></div>
-      <div class="chips">${aree.map((k) => { const n = attDi(k).length, on = k === aperta;
+      <div class="chips">${aree.map((k) => { const n = voci(k).length, on = k === aperta;
         return html`<button class="macro-btn ${on ? "on" : ""} ${k === FOND ? "fond" : ""}" data-area="${k}" aria-expanded="${on}"><span>${on ? "▾" : "▸"}</span>${nomeArea(k)}${k === FOND ? "" : html`<span class="cnt">${n} ${n === 1 ? "lavorazione" : "lavorazioni"}</span>`}</button>`; })}</div>
-      ${aperta === FOND ? html`<div class="dettaglio">
-        <div class="label">Dettaglio</div>
-        <div class="serie-list">${sf.serie.map((z, i) => html`<button class="serie-btn ${fond && i === iSerie ? "on" : ""}" data-serie="${i}">
-          <strong>${nomeSerie(z)}</strong><span>${infoSerie(z) || "Serie unica"}</span></button>`)}</div>
-        ${sf.fonte === "contratto" ? html`<div class="caption">Serie ricavate dalle scadenze del contratto. Plinti e metri di travi si indicano nel pannello «Fondazioni a cadenza» del Gantt.</div>`
-          : !sf.fonte && fond ? html`<div class="caption">Il contratto non divide le fondazioni in aree con scadenze proprie: c’è una serie sola. Puoi aggiungerne nel pannello «Fondazioni a cadenza» del Gantt.</div>` : ""}
-      </div>` : ""}
-      ${aree.includes(aperta) ? html`<div class="lav-list">${aperta === FOND ? html`<span class="label lav-lab">Lavorazioni</span>` : ""}${attDi(aperta).map((x) => html`<a class="lav-chip ${x.id === a.id ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(x.id)}"><span class="dot ${x.critica ? "crit" : ""}"></span>${x.nome}</a>`)}</div>` : ""}
+      ${aree.includes(aperta) ? html`<div class="lav-list">${aperta === FOND ? html`<span class="label lav-lab">Lavorazioni</span>` : ""}${voci(aperta).map((g) => html`<a class="lav-chip ${g.some((x) => x.id === a.id) ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(g[0].id)}"><span class="dot ${g.some((x) => x.critica) ? "crit" : ""}"></span>${nomeLav(g[0])}</a>`)}</div>` : ""}
     </section>
     <div class="g3" style="margin-top:var(--space-5)">
       <div class="span2 colonna">
         ${fond ? html`
-          ${serie && sf.fonte ? html`<section class="card serie-strip">
-            <div><div class="label">Serie selezionata</div><strong class="serie-nome">${nomeSerie(serie)}</strong></div>
-            <div class="serie-kpi">
-              ${serie.n ? html`<div><span class="caption">Plinti</span><b>${serie.n}</b></div>` : ""}
-              ${serie.ml ? html`<div><span class="caption">Travi</span><b>${fmtN(serie.ml, 0)} m</b></div>` : ""}
-              ${serie.dal ? html`<div><span class="caption">Pronta dal</span><b>${fmtD(serie.dal)}</b></div>` : ""}
-              ${serie.entro ? html`<div><span class="caption">Da finire entro</span><b>${fmtD(serie.entro)}</b></div>` : ""}
-              ${simSerie && simSerie.fine ? html`<div><span class="caption">Fine prevista</span><b>${fmtD(simSerie.fine)}</b>${serie.entro && isFinite(simSerie.margine) ? html` <span class="tag ${simSerie.margine >= 0 ? "ok" : "err"}">${simSerie.margine >= 0 ? "+" : ""}${simSerie.margine} gg</span>` : ""}</div>` : ""}
-            </div></section>` : ""}
           <div class="pv" id="pv">
             <div class="pv-stage"><div class="pv-cam"></div><div class="pv-fade"></div>
               <div class="pv-text"><p class="pv-eb"></p><p class="pv-ti"></p><p class="pv-sub"></p><div class="pv-ctl"></div></div>
@@ -2146,7 +2113,7 @@ async function sezioneLavorazioni(sec, ctx) {
               <div class="pv-vel" role="group" aria-label="Velocità del video"><span>Velocità</span>${[0.5, 1, 1.5, 2].map((v) => html`<button data-vel="${v}">${String(v).replace(".", ",")}×</button>`)}</div></div>
           </div>
           <section class="video-box">
-            <div class="vb-head"><div><div class="label">Video della fase</div><h2 class="heading-md">LAVORAZIONI DA EFFETTUARE - FONDAZIONI: PLINTI E TRAVI${serie && sf.fonte ? ` · ${serie.nome.toUpperCase()}` : ""}</h2></div><span class="caption" style="font-size:13px">${V.orologio(V.PV_END)} · ${V.PV_CH.length} capitoli · musica</span></div>
+            <div class="vb-head"><div><div class="label">Video della fase</div><h2 class="heading-md">LAVORAZIONI DA EFFETTUARE - FONDAZIONI: PLINTI E TRAVI</h2></div><span class="caption" style="font-size:13px">${V.orologio(V.PV_END)} · ${V.PV_CH.length} capitoli · musica</span></div>
             <div><div class="caption vb-lab">Scegli come vederlo</div><div class="chips">${VISTE.map(([k, l]) => html`<button class="pill arancio ${k === vista ? "on" : ""}" data-vista="${k}">${l}</button>`)}</div></div>
             <div><div class="caption vb-lab">Capitoli: clicca una fase per vedere solo quel tratto nel player</div>
               <div class="chips" id="capitoli">${V.PV_CH.map((q, i) => html`<button class="pill small" data-cap="${i}">${V.orologio(q.start)} · ${q.c}</button>`)}</div></div>
@@ -2209,12 +2176,6 @@ async function sezioneLavorazioni(sec, ctx) {
   $$("[data-aud]").forEach((b) => (b.onclick = () => { localStorage.setItem("pubblico", b.dataset.aud); render(); }));
   $$("[data-area]").forEach((b) => (b.onclick = () => { sessionStorage.setItem(areaKey, b.dataset.area === aperta ? "" : b.dataset.area); render(); }));
   $$("[data-passo]").forEach((b) => (b.onclick = () => { sessionStorage.setItem(passoKey, b.dataset.passo); render(); }));
-  $$("[data-serie]").forEach((b) => (b.onclick = () => {
-    sessionStorage.setItem(serieKey, b.dataset.serie);
-    if (fond) return render();
-    const primo = att.find((x) => isFondazione(piano, x));
-    location.hash = `#/c/${c.id}/lavorazioni/${encodeURIComponent(primo.id)}`;
-  }));
   const vai = (d) => { sessionStorage.setItem(passoKey, String(passo + d)); render(); };
   if ($("#ill-prev")) { $("#ill-prev").onclick = () => vai(-1); $("#ill-next").onclick = () => vai(1); }
   const gen = $("#gen-scheda");
