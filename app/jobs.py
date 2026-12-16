@@ -93,6 +93,11 @@ def analizza_documento(doc_id: int) -> None:
                 pool.map(lambda ip: ai.leggi_parte(doc["tipo"], doc["filename"], ip[1], len(parts), ip[0]), enumerate(parts))
             )
         estratto = ai.unisci(doc["tipo"], risultati)
+        prima = doc.get("estratto") or {}
+        if doc["tipo"] == "contratto" and prima.get("consegna_modificata") and _data(prima.get("data_consegna_lavori")):
+            # la consegna cambiata a mano resta valida anche quando il contratto viene riletto
+            cal = scheduler.Calendario.da_parametri({}, range(date.today().year - 2, date.today().year + 15))
+            estratto, _ = sposta_consegna(estratto, _data(prima["data_consegna_lavori"]), cal)
         _salva_chunks(doc, _frammenti_da_estratto(estratto, doc["tipo"]))
         db.run(
             "UPDATE documenti SET stato='analizzato', errore='', estratto=%s, updated_at=now() WHERE id=%s",
@@ -193,16 +198,20 @@ def sposta_consegna(contratto: dict, nuova: date, cal: scheduler.Calendario) -> 
     vecchia = contratto.get("data_consegna_lavori") or ""
     if vecchia:
         mappa[vecchia] = nuova.isoformat()
-    scadenze = []
-    for s in contratto.get("scadenze") or []:
-        g = int(s.get("giorni_dalla_consegna") or 0)
-        if g > 0:
-            d = dopo(g).isoformat()
-            if s.get("data"):
-                mappa[s["data"]] = d
-            s = {**s, "data": d}
-        scadenze.append(s)
-    nuovo = {**contratto, "data_consegna_lavori": nuova.isoformat(), "scadenze": scadenze}
+    def sposta(voci: list[dict]) -> list[dict]:
+        out = []
+        for s in voci or []:
+            g = int(s.get("giorni_dalla_consegna") or 0)
+            if g > 0:
+                d = dopo(g).isoformat()
+                if s.get("data"):
+                    mappa[s["data"]] = d
+                s = {**s, "data": d}
+            out.append(s)
+        return out
+
+    nuovo = {**contratto, "data_consegna_lavori": nuova.isoformat(), "consegna_modificata": True,
+             "scadenze": sposta(contratto.get("scadenze")), "aree_fondazioni": sposta(contratto.get("aree_fondazioni"))}
     g = int(contratto.get("durata_giorni") or 0)
     if g > 0:
         fine = (cal.aggiungi_lavorativi(nuova, g) if lavorativi else nuova + timedelta(days=g - 1)).isoformat()

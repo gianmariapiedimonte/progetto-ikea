@@ -224,7 +224,8 @@ stringa vuota o 0, e se serve alla pianificazione segnalalo dove lo schema lo pr
 
 ISTRUZIONI_TIPO = {
     "contratto": "Documento: CONTRATTO d'appalto. Estrai dati generali, termini (consegna, durata e tipo di giorni, ultimazione), "
-    "scadenze intermedie, penali e vincoli esecutivi (orari, fasi obbligate, accessi, interferenze).",
+    "scadenze intermedie, penali, vincoli esecutivi (orari, fasi obbligate, accessi, interferenze) e le aree o file "
+    "delle fondazioni che hanno un proprio termine di completamento o di consegna.",
     "cme": "Documento: COMPUTO METRICO ESTIMATIVO. Estrai TUTTE le voci presenti in questa parte, una per riga di articolo, "
     "con codice, descrizione, categoria/capitolo, unità di misura, quantità totale della voce, prezzo e importo. "
     "Non riportare le righe di misura parziali né i subtotali come voci.",

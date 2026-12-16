@@ -698,7 +698,7 @@ async function sezioneContratto(sec, ctx) {
   const penaleBig = pm || peur ? [pm ? `${fmtN(pm, 2)}‰` : "", peur ? `€ ${fmtN(Math.round(peur), 0)}` : ""].filter(Boolean).join(" · ")
     : (e.penali && e.penali[0] && e.penali[0].importo) || "—";
   const tetto = Number(e.penale_tetto_percentuale) || 0;
-  const vecchia = !("oneri_sicurezza" in e);
+  const vecchia = !("oneri_sicurezza" in e) || !("aree_fondazioni" in e);
 
   // Scadenze: consegna, intermedie, ultimazione
   const corta = (s) => (s.length > 24 ? s.slice(0, 22) + "…" : s);
@@ -712,7 +712,7 @@ async function sezioneContratto(sec, ctx) {
   sc.sort((a, b) => (a.data || "9999").localeCompare(b.data || "9999"));
 
   sec.innerHTML = String(html`
-    ${vecchia ? html`<div class="note info" style="margin-bottom:var(--space-5)">${raw(I.info)}<div style="flex:1">Questo contratto è stato letto con una versione precedente: rileggilo per avere anche oneri, ribasso, anticipazione e penale giornaliera.</div><button class="btn btn-soft" id="rileggi">${raw(I.refresh)} Rileggi</button></div>` : ""}
+    ${vecchia ? html`<div class="note info" style="margin-bottom:var(--space-5)">${raw(I.info)}<div style="flex:1">Questo contratto è stato letto con una versione precedente: rileggilo per avere anche ${"oneri_sicurezza" in e ? "le aree delle fondazioni con una scadenza propria (es. le file da consegnare prima)" : "oneri, ribasso, anticipazione, penale giornaliera e aree delle fondazioni con scadenza propria"}.${e.consegna_modificata ? " La data di consegna che hai cambiato resta." : ""}</div><button class="btn btn-soft" id="rileggi">${raw(I.refresh)} Rileggi</button></div>` : ""}
     <div class="g3">
       ${fileCard}
       <section class="card">
@@ -1156,7 +1156,7 @@ function renderPiano(sec, ctx) {
   drawGantt($("#gantt"), piano, seleziona, attivitaScelta(prog).id);
   pannelloSel(c, prog);
   drawManodopera($("#mano"), calc.risorse);
-  pannelloPlinti(c, prog);
+  pannelloPlinti(c, prog, documenti);
   $$("#zoom .chip").forEach((b) => (b.onclick = () => { localStorage.setItem("zoom", b.dataset.zoom); renderPiano(sec, ctx); }));
   $("#add-att").onclick = () => editAttivita(prog, null);
   $("#rigenera").onclick = () => rigenera(c, prog);
@@ -1254,7 +1254,27 @@ const PLINTI_BASE = {
 };
 const MAX_FERRAIOLI = 3, MAX_OPERAI = 15;
 
-function parametriPlinti(prog) {
+// Contratto analizzato della commessa (estratto), se c'è
+async function contrattoDi(documenti) {
+  const d = (documenti || []).find((x) => x.tipo === "contratto" && x.stato === "analizzato");
+  if (!d) return null;
+  try { return (await api("GET", `/api/documenti/${d.id}`)).estratto || null; } catch { return null; }
+}
+
+// Aree o file delle fondazioni con un proprio termine nel contratto (estratte da Claude; in
+// mancanza, scadenze che nominano file, aree, zone o settori)
+const RE_AREA = /\bfil[ae]\s*\d|\bare[ae]\b|\bzon[ae]\b|\bsettor[ei]\b|\blott[oi]\b/i;
+function areeContratto(e) {
+  if (!e) return [];
+  const aree = (e.aree_fondazioni || []).filter((a) => a.area).map((a) => ({ nome: a.area, entro: a.data || "", pagina: a.pagina || 0, desc: a.descrizione || "" }));
+  if (aree.length) return aree;
+  return (e.scadenze || []).filter((s) => RE_AREA.test(s.descrizione || "")).map((s) => {
+    const m = (s.descrizione || "").match(/\bfil[ae]\s*[\d\s–\-÷a-z]+|\b(?:are[ae]|zon[ae]|settor[ei]|lott[oi])\b\s*\S+/i);
+    return { nome: m ? m[0].trim().replace(/^./, (x) => x.toUpperCase()) : s.descrizione, entro: s.data || "", pagina: s.pagina || 0, desc: s.descrizione };
+  });
+}
+
+function parametriPlinti(prog, contratto) {
   const salvati = prog.piano.plinti && prog.piano.plinti.parametri;
   const locali = JSON.parse(localStorage.getItem(plintiKey(prog)) || "null");
   if (locali || salvati) return { ...PLINTI_BASE, ...(locali || salvati) };
@@ -1264,7 +1284,24 @@ function parametriPlinti(prog) {
   const tr = lp.travi.find((a) => /^m/i.test(a.um || "") && !/m[²³23]/.test(a.um || ""));
   return { magrone_primo: 6, magrone: 3, armatura: 4.5, getto: 3, disarmo_dopo: 1, scorta: 5, squadra_operai: 3, squadra_ferraioli: 3, ...PLINTI_BASE,
     ...(tr ? { travi_ml_tot: Math.round(tr.quantita) } : {}),
-    zone: [{ nome: "Tutti i plinti", n: tot || 50, dal: rif ? rif.inizio : prog.piano.calcolo.inizio }] };
+    zone: zoneIniziali(areeContratto(contratto), tot || 50, rif ? rif.inizio : prog.piano.calcolo.inizio) };
+}
+
+// Le serie partono dalle aree del contratto: i plinti si dividono in parti uguali, da correggere nel pannello
+function zoneIniziali(aree, tot, dal) {
+  if (!aree.length) return [{ nome: "Tutti i plinti", n: tot, dal }];
+  return aree.map((a, i) => ({ nome: a.nome, n: Math.round((tot * (i + 1)) / aree.length) - Math.round((tot * i) / aree.length), dal, entro: a.entro, ...(a.pagina ? { pagina: a.pagina } : {}) }));
+}
+
+// Serie delle fondazioni per le schede: quelle del pannello se impostate, poi le aree del contratto
+function serieFondazioni(prog, contratto) {
+  const salvati = prog.piano.plinti && prog.piano.plinti.parametri;
+  const locali = JSON.parse(localStorage.getItem(plintiKey(prog)) || "null");
+  const zone = ((locali || salvati || {}).zone || []).filter((z) => z.nome);
+  if (zone.length) return { fonte: "pannello", serie: zone.map((z) => ({ nome: z.nome, n: Number(z.n) || 0, ml: Number(z.ml) || 0, dal: z.dal || "", entro: z.entro || "" })) };
+  const aree = areeContratto(contratto);
+  if (aree.length) return { fonte: "contratto", serie: aree.map((a) => ({ nome: a.nome, n: 0, ml: 0, dal: "", entro: a.entro, pagina: a.pagina })) };
+  return { fonte: "", serie: [{ nome: "Tutte le fondazioni", n: 0, ml: 0, dal: "", entro: "" }] };
 }
 
 // Rese per persona (plinti, attacchi) e per squadra di riferimento (travi), in unità al giorno
@@ -1510,7 +1547,7 @@ function raccontoPlinti(sim, n = 4) {
   return { plinti, travi };
 }
 
-async function pannelloPlinti(c, prog) {
+async function pannelloPlinti(c, prog, documenti) {
   const el = $("#plinti");
   if (!el) return;
   const lp = lavorazioniPlinti(prog.piano);
@@ -1519,7 +1556,7 @@ async function pannelloPlinti(c, prog) {
   // i giorni lavorativi del server arrivano a fine lavori + 60: per le simulazioni lunghe ne servono di più
   const ultimo = parseD(giorni[giorni.length - 1]);
   for (let d = new Date(ultimo); giorni.length < 900;) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) giorni.push(d.toISOString().slice(0, 10)); }
-  const p = parametriPlinti(prog);
+  const p = parametriPlinti(prog, await contrattoDi(documenti));
   const num = (k, lab, nota, min = 0, step = 1) => html`<label class="pl-in"><span>${lab}${nota ? html`<em>${nota}</em>` : ""}</span><input class="input" type="number" min="${min}" step="${step}" data-p="${k}" value="${p[k]}"></label>`;
   const squadra = (q) => html`<b>${q.squadra_operai} operai + il capo squadra, ${plur(Math.min(q.squadra_ferraioli, MAX_FERRAIOLI), "ferraiolo", "ferraioli")}, ${q.operai_motopicca} con motopicca e l'escavatorista</b>`;
 
@@ -1997,7 +2034,7 @@ function squadraDi(a, scheda) {
 }
 
 async function sezioneLavorazioni(sec, ctx) {
-  const { c, prog } = ctx;
+  const { c, prog, documenti } = ctx;
   if (!prog) {
     testata(intestazione({ eyebrow: `Commessa ${sigla(c)}`, titolo: html`Schede delle <b>lavorazioni</b>`, sotto: "Ogni lavorazione del Gantt ha la sua scheda: passi, squadra, mezzi, sicurezza e video della fase." }));
     sec.innerHTML = String(html`<div class="card empty"><div class="heading-md">Prima serve il Gantt</div><p>Le schede nascono dalle lavorazioni del programma lavori.</p><a href="#/c/${c.id}/programma">Vai a Gantt e risorse →</a></div>`);
@@ -2014,7 +2051,11 @@ async function sezioneLavorazioni(sec, ctx) {
   const fond = isFondazione(piano, a);
   const cap = fond ? capitoloDi(a) : null;
   let scheda = null;
-  try { scheda = (await api("GET", `/api/programmi/${prog.id}/schede/${encodeURIComponent(a.id)}`)).scheda; } catch { /* scheda non ancora generata */ }
+  const [sch, contratto] = await Promise.all([
+    api("GET", `/api/programmi/${prog.id}/schede/${encodeURIComponent(a.id)}`).catch(() => null),
+    contrattoDi(documenti),
+  ]);
+  if (sch) scheda = sch.scheda;
 
   const rif = (scheda && scheda.riferimenti) || (a.voci_cme.length ? `voci CME ${a.voci_cme.slice(0, 3).join(", ")}${a.voci_cme.length > 3 ? "…" : ""}` : "");
   testata(html`<div class="intesta">
@@ -2031,6 +2072,24 @@ async function sezioneLavorazioni(sec, ctx) {
   const areaKey = `area-${prog.id}`;
   const aperta = sessionStorage.getItem(areaKey) ?? a.fase;
   const fasiUsate = piano.fasi.filter((f) => att.some((x) => x.fase === f.codice));
+  // la macroarea delle fondazioni si divide nelle serie (aree o file con un termine proprio)
+  const eFond = (f) => /fondaz/i.test(f.nome) && att.some((x) => x.fase === f.codice && isFondazione(piano, x));
+  const nomeArea = (f) => (eFond(f) ? "FONDAZIONI: PLINTI E TRAVI" : f.nome);
+  const sf = serieFondazioni(prog, contratto);
+  const serieKey = `serie-${prog.id}`;
+  const iSerie = Math.min(Number(sessionStorage.getItem(serieKey) || 0), Math.max(0, sf.serie.length - 1));
+  const serie = sf.serie[iSerie];
+  let simSerie = null;
+  if (fond && sf.fonte === "pannello") {
+    try {
+      const giorni = (await api("GET", `/api/programmi/${prog.id}/avanzamento`)).giorni_lavorativi;
+      const ult = parseD(giorni[giorni.length - 1]);
+      for (let d = new Date(ult); giorni.length < 900;) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() % 6) giorni.push(d.toISOString().slice(0, 10)); }
+      simSerie = simulaPlinti(parametriPlinti(prog), giorni).serie[iSerie] || null;
+    } catch { /* senza calendario niente previsione */ }
+  }
+  const nomeSerie = (z) => `Fondazioni plinti e travi · ${z.nome}`;
+  const infoSerie = (z) => [z.n ? plur(z.n, "plinto", "plinti") : "", z.ml ? `${fmtN(z.ml, 0)} m di travi` : "", z.entro ? `entro il ${fmtD(z.entro)}` : ""].filter(Boolean).join(" · ");
   const passi = scheda && scheda.passi && scheda.passi.length ? scheda.passi
     : [{ titolo: a.nome, operaio: a.descrizione || "Descrizione non disponibile.", tecnico: a.note || a.descrizione || "" }];
   const passoKey = `passo-${prog.id}-${a.id}`;
@@ -2046,22 +2105,39 @@ async function sezioneLavorazioni(sec, ctx) {
     <section class="card macro">
       <div class="macro-head"><span class="label">Lavorazioni della commessa · scegli una macroarea</span><a href="#/c/${c.id}/programma">← Torna al Gantt</a></div>
       <div class="chips">${fasiUsate.map((f) => { const n = att.filter((x) => x.fase === f.codice).length, on = f.codice === aperta;
-        return html`<button class="macro-btn ${on ? "on" : ""}" data-area="${f.codice}" aria-expanded="${on}"><span>${on ? "▾" : "▸"}</span>${f.nome}<span class="cnt">${n} ${n === 1 ? "lavorazione" : "lavorazioni"}</span></button>`; })}</div>
-      ${fasiUsate.some((f) => f.codice === aperta) ? html`<div class="lav-list">${att.filter((x) => x.fase === aperta).map((x) => html`<a class="lav-chip ${x.id === a.id ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(x.id)}"><span class="dot ${x.critica ? "crit" : ""}"></span>${x.nome}</a>`)}</div>` : ""}
+        return html`<button class="macro-btn ${on ? "on" : ""} ${eFond(f) ? "fond" : ""}" data-area="${f.codice}" aria-expanded="${on}"><span>${on ? "▾" : "▸"}</span>${nomeArea(f)}${eFond(f) ? "" : html`<span class="cnt">${n} ${n === 1 ? "lavorazione" : "lavorazioni"}</span>`}</button>`; })}</div>
+      ${fasiUsate.some((f) => f.codice === aperta && eFond(f)) ? html`<div class="dettaglio">
+        <div class="label">Dettaglio</div>
+        <div class="serie-list">${sf.serie.map((z, i) => html`<button class="serie-btn ${fond && i === iSerie ? "on" : ""}" data-serie="${i}">
+          <strong>${nomeSerie(z)}</strong><span>${infoSerie(z) || "Serie unica"}</span></button>`)}</div>
+        ${sf.fonte === "contratto" ? html`<div class="caption">Serie ricavate dalle scadenze del contratto. Plinti e metri di travi si indicano nel pannello «Fondazioni a cadenza» del Gantt.</div>`
+          : !sf.fonte && fond ? html`<div class="caption">Il contratto non divide le fondazioni in aree con scadenze proprie: c’è una serie sola. Puoi aggiungerne nel pannello «Fondazioni a cadenza» del Gantt.</div>` : ""}
+      </div>` : ""}
+      ${fasiUsate.some((f) => f.codice === aperta) ? html`<div class="lav-list">${fasiUsate.some((f) => f.codice === aperta && eFond(f)) ? html`<span class="label lav-lab">Lavorazioni</span>` : ""}${att.filter((x) => x.fase === aperta).map((x) => html`<a class="lav-chip ${x.id === a.id ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(x.id)}"><span class="dot ${x.critica ? "crit" : ""}"></span>${x.nome}</a>`)}</div>` : ""}
     </section>
     <div class="g3" style="margin-top:var(--space-5)">
       <div class="span2 colonna">
         ${fond ? html`
+          ${serie && sf.fonte ? html`<section class="card serie-strip">
+            <div><div class="label">Serie selezionata</div><strong class="serie-nome">${nomeSerie(serie)}</strong></div>
+            <div class="serie-kpi">
+              ${serie.n ? html`<div><span class="caption">Plinti</span><b>${serie.n}</b></div>` : ""}
+              ${serie.ml ? html`<div><span class="caption">Travi</span><b>${fmtN(serie.ml, 0)} m</b></div>` : ""}
+              ${serie.dal ? html`<div><span class="caption">Pronta dal</span><b>${fmtD(serie.dal)}</b></div>` : ""}
+              ${serie.entro ? html`<div><span class="caption">Da finire entro</span><b>${fmtD(serie.entro)}</b></div>` : ""}
+              ${simSerie && simSerie.fine ? html`<div><span class="caption">Fine prevista</span><b>${fmtD(simSerie.fine)}</b>${serie.entro && isFinite(simSerie.margine) ? html` <span class="tag ${simSerie.margine >= 0 ? "ok" : "err"}">${simSerie.margine >= 0 ? "+" : ""}${simSerie.margine} gg</span>` : ""}</div>` : ""}
+            </div></section>` : ""}
           <div class="pv" id="pv">
             <div class="pv-stage"><div class="pv-cam"></div><div class="pv-fade"></div>
               <div class="pv-text"><p class="pv-eb"></p><p class="pv-ti"></p><p class="pv-sub"></p><div class="pv-ctl"></div></div>
               <div class="pv-badges"><span class="pv-seg"></span><span class="pv-name"></span></div>
             </div>
             <div class="pv-bar"><button class="pv-play" aria-label="Riproduci">${raw(I.play)}${raw(I.pause)}</button><span class="pv-time"></span><div class="pv-prog"><div></div></div>
-              <button class="pv-full" hidden>Torna al video integrale</button><span class="pv-pill">Musica nel video completo</span></div>
+              <button class="pv-full" hidden>Torna al video integrale</button>
+              <div class="pv-vel" role="group" aria-label="Velocità del video"><span>Velocità</span>${[0.5, 1, 1.5, 2].map((v) => html`<button data-vel="${v}">${String(v).replace(".", ",")}×</button>`)}</div></div>
           </div>
           <section class="video-box">
-            <div class="vb-head"><div><div class="label">Video della fase</div><h2 class="heading-md">LAVORAZIONI DA EFFETTUARE - FONDAZIONI: PLINTI E TRAVI</h2></div><span class="caption" style="font-size:13px">${V.orologio(V.PV_END)} · ${V.PV_CH.length} capitoli · musica</span></div>
+            <div class="vb-head"><div><div class="label">Video della fase</div><h2 class="heading-md">LAVORAZIONI DA EFFETTUARE - FONDAZIONI: PLINTI E TRAVI${serie && sf.fonte ? ` · ${serie.nome.toUpperCase()}` : ""}</h2></div><span class="caption" style="font-size:13px">${V.orologio(V.PV_END)} · ${V.PV_CH.length} capitoli · musica</span></div>
             <div><div class="caption vb-lab">Scegli come vederlo</div><div class="chips">${VISTE.map(([k, l]) => html`<button class="pill arancio ${k === vista ? "on" : ""}" data-vista="${k}">${l}</button>`)}</div></div>
             <div><div class="caption vb-lab">Capitoli: clicca una fase per vedere solo quel tratto nel player</div>
               <div class="chips" id="capitoli">${V.PV_CH.map((q, i) => html`<button class="pill small" data-cap="${i}">${V.orologio(q.start)} · ${q.c}</button>`)}</div></div>
@@ -2124,6 +2200,12 @@ async function sezioneLavorazioni(sec, ctx) {
   $$("[data-aud]").forEach((b) => (b.onclick = () => { localStorage.setItem("pubblico", b.dataset.aud); render(); }));
   $$("[data-area]").forEach((b) => (b.onclick = () => { sessionStorage.setItem(areaKey, b.dataset.area === aperta ? "" : b.dataset.area); render(); }));
   $$("[data-passo]").forEach((b) => (b.onclick = () => { sessionStorage.setItem(passoKey, b.dataset.passo); render(); }));
+  $$("[data-serie]").forEach((b) => (b.onclick = () => {
+    sessionStorage.setItem(serieKey, b.dataset.serie);
+    if (fond) return render();
+    const primo = att.find((x) => isFondazione(piano, x));
+    location.hash = `#/c/${c.id}/lavorazioni/${encodeURIComponent(primo.id)}`;
+  }));
   const vai = (d) => { sessionStorage.setItem(passoKey, String(passo + d)); render(); };
   if ($("#ill-prev")) { $("#ill-prev").onclick = () => vai(-1); $("#ill-next").onclick = () => vai(1); }
   const gen = $("#gen-scheda");

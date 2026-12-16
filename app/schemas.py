@@ -72,6 +72,17 @@ CONTRATTO = O(
         "Scadenze intermedie e finali, milestone contrattuali",
     ),
     penali=A(O(descrizione=S(), importo=S(), pagina=PAGINA)),
+    aree_fondazioni=A(
+        O(
+            area=S("Nome breve dell'area, delle file o del settore, es. «File 12–8»"),
+            descrizione=S("Cosa va completato o consegnato in quell'area"),
+            data=S("AAAA-MM-GG oppure stringa vuota"),
+            giorni_dalla_consegna=I("0 se espressa come data o non indicata"),
+            pagina=PAGINA,
+        ),
+        "Aree, file o settori delle fondazioni con un proprio termine di completamento o di consegna "
+        "(vincoli di consegna per aree); lista vuota se il contratto non li prevede",
+    ),
     vincoli_esecutivi=A(O(descrizione=S(), pagina=PAGINA), "Vincoli su fasi, orari, accessi, interferenze, sicurezza"),
     orario_lavoro=S(),
     sintesi=S("Sintesi di 3-6 frasi"),

@@ -466,6 +466,10 @@ function monta(el, opts = {}) {
   const stage = q(".pv-stage"), cam = q(".pv-cam");
   let w = null, camCfg = null, t = 0, segA = 0, segB = PV_END, playing = false, raf = null, ultimo = null, nomeVista = "";
   const onCap = opts.onCapitolo || (() => {});
+  let vel = Number(localStorage.getItem("vel-video")) || 1;
+  const segnaVel = () => el.querySelectorAll("[data-vel]").forEach((b) => b.classList.toggle("on", Number(b.dataset.vel) === vel));
+  el.querySelectorAll("[data-vel]").forEach((b) => (b.onclick = () => { vel = Number(b.dataset.vel); localStorage.setItem("vel-video", String(vel)); segnaVel(); }));
+  segnaVel();
 
   function vista(key, nome) {
     w = ENGINES[key].world(KIT);
@@ -515,7 +519,7 @@ function monta(el, opts = {}) {
     let last = performance.now();
     const tick = (now) => {
       if (!el.isConnected) { ferma(); return; }
-      t += Math.min(0.1, (now - last) / 1000); last = now;
+      t += Math.min(0.1, (now - last) / 1000) * vel; last = now;
       if (t >= segB) { t = segB; ferma(); frame(); return; }
       frame();
       raf = requestAnimationFrame(tick);
@@ -526,6 +530,26 @@ function monta(el, opts = {}) {
   function tratto(a, b, partenza, play = true) { ferma(); segA = a; segB = b; t = partenza ?? a; frame(); if (play) avvia(); }
   function playPausa() { if (playing) { ferma(); frame(); return; } if (t >= segB - 0.05) t = segA; avvia(); }
   q(".pv-play").onclick = playPausa;
+  // clic o trascinamento sulla barra: si va avanti o indietro nel tratto in riproduzione
+  const barra = q(".pv-prog");
+  const salta = (ev) => {
+    const r = barra.getBoundingClientRect();
+    const f = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+    t = Math.min(segB - 0.01, segA + f * (segB - segA));
+    ultimo = null;
+    frame();
+  };
+  barra.setAttribute("role", "slider");
+  barra.setAttribute("aria-label", "Avanzamento del video");
+  barra.tabIndex = 0;
+  barra.onpointerdown = (ev) => { barra.setPointerCapture(ev.pointerId); salta(ev); barra.onpointermove = salta; };
+  barra.onpointerup = barra.onpointercancel = () => { barra.onpointermove = null; };
+  barra.onkeydown = (ev) => {
+    const d = ev.key === "ArrowRight" ? 5 : ev.key === "ArrowLeft" ? -5 : 0;
+    if (!d) return;
+    ev.preventDefault();
+    t = Math.min(segB - 0.01, Math.max(segA, t + d)); ultimo = null; frame();
+  };
   q(".pv-full").onclick = () => tratto(0, PV_END);
   if (opts.vista) vista(opts.vista, opts.nome);
   return { vista, tratto, playPausa, ferma, capitolo: () => capitoloA(Math.min(t, PV_END - 0.001)) };
