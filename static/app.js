@@ -1104,7 +1104,7 @@ const listaMezzi = (a) => (a.mezzi || []).map((m) => (m.quantita > 1 ? `${m.quan
 const listaMateriali = (a) => (a.materiali || []).map((m) => `${m.nome}${m.quantita ? ` ${fmtN(m.quantita)} ${m.um || ""}`.trimEnd() : ""}`).join(", ");
 
 function renderPiano(sec, ctx) {
-  const { c, prog } = ctx;
+  const { c, prog, documenti } = ctx;
   const piano = prog.piano, calc = piano.calcolo;
   const avvisi = [...(piano.avvisi || []), ...(calc.avvisi || [])];
   const msLate = piano.milestones.filter((m) => m.stato === "in_ritardo");
@@ -2069,12 +2069,21 @@ async function sezioneLavorazioni(sec, ctx) {
   </div>`);
 
   // macroaree = fasi del Gantt
+  // Le lavorazioni di plinti e travi formano una macroarea sola, in qualunque fase del Gantt si trovino
+  const FOND = "fond";
+  const inFond = (x) => isFondazione(piano, x);
+  const areaDi = (x) => (inFond(x) ? FOND : x.fase);
+  const aree = [];
+  [...att].sort((x, y) => x.inizio.localeCompare(y.inizio)).forEach((x) => { const k = areaDi(x); if (!aree.includes(k)) aree.push(k); });
+  const ordineFasi = Object.fromEntries(piano.fasi.map((f, i) => [f.codice, i]));
+  const primoFond = att.find(inFond);
+  aree.sort((x, y) => (ordineFasi[x === FOND ? primoFond.fase : x] ?? 99) - (ordineFasi[y === FOND ? primoFond.fase : y] ?? 99) || (x === FOND ? 1 : y === FOND ? -1 : 0));
+  const attDi = (k) => att.filter((x) => areaDi(x) === k);
   const areaKey = `area-${prog.id}`;
-  const aperta = sessionStorage.getItem(areaKey) ?? a.fase;
-  const fasiUsate = piano.fasi.filter((f) => att.some((x) => x.fase === f.codice));
+  const salvata = sessionStorage.getItem(areaKey);
+  const aperta = salvata === "" ? "" : aree.includes(salvata) ? salvata : areaDi(a);
   // la macroarea delle fondazioni si divide nelle serie (aree o file con un termine proprio)
-  const eFond = (f) => /fondaz/i.test(f.nome) && att.some((x) => x.fase === f.codice && isFondazione(piano, x));
-  const nomeArea = (f) => (eFond(f) ? "FONDAZIONI: PLINTI E TRAVI" : f.nome);
+  const nomeArea = (k) => (k === FOND ? "FONDAZIONI: PLINTI E TRAVI" : (piano.fasi.find((f) => f.codice === k) || { nome: k }).nome);
   const sf = serieFondazioni(prog, contratto);
   const serieKey = `serie-${prog.id}`;
   const iSerie = Math.min(Number(sessionStorage.getItem(serieKey) || 0), Math.max(0, sf.serie.length - 1));
@@ -2104,16 +2113,16 @@ async function sezioneLavorazioni(sec, ctx) {
   sec.innerHTML = String(html`
     <section class="card macro">
       <div class="macro-head"><span class="label">Lavorazioni della commessa · scegli una macroarea</span><a href="#/c/${c.id}/programma">← Torna al Gantt</a></div>
-      <div class="chips">${fasiUsate.map((f) => { const n = att.filter((x) => x.fase === f.codice).length, on = f.codice === aperta;
-        return html`<button class="macro-btn ${on ? "on" : ""} ${eFond(f) ? "fond" : ""}" data-area="${f.codice}" aria-expanded="${on}"><span>${on ? "▾" : "▸"}</span>${nomeArea(f)}${eFond(f) ? "" : html`<span class="cnt">${n} ${n === 1 ? "lavorazione" : "lavorazioni"}</span>`}</button>`; })}</div>
-      ${fasiUsate.some((f) => f.codice === aperta && eFond(f)) ? html`<div class="dettaglio">
+      <div class="chips">${aree.map((k) => { const n = attDi(k).length, on = k === aperta;
+        return html`<button class="macro-btn ${on ? "on" : ""} ${k === FOND ? "fond" : ""}" data-area="${k}" aria-expanded="${on}"><span>${on ? "▾" : "▸"}</span>${nomeArea(k)}${k === FOND ? "" : html`<span class="cnt">${n} ${n === 1 ? "lavorazione" : "lavorazioni"}</span>`}</button>`; })}</div>
+      ${aperta === FOND ? html`<div class="dettaglio">
         <div class="label">Dettaglio</div>
         <div class="serie-list">${sf.serie.map((z, i) => html`<button class="serie-btn ${fond && i === iSerie ? "on" : ""}" data-serie="${i}">
           <strong>${nomeSerie(z)}</strong><span>${infoSerie(z) || "Serie unica"}</span></button>`)}</div>
         ${sf.fonte === "contratto" ? html`<div class="caption">Serie ricavate dalle scadenze del contratto. Plinti e metri di travi si indicano nel pannello «Fondazioni a cadenza» del Gantt.</div>`
           : !sf.fonte && fond ? html`<div class="caption">Il contratto non divide le fondazioni in aree con scadenze proprie: c’è una serie sola. Puoi aggiungerne nel pannello «Fondazioni a cadenza» del Gantt.</div>` : ""}
       </div>` : ""}
-      ${fasiUsate.some((f) => f.codice === aperta) ? html`<div class="lav-list">${fasiUsate.some((f) => f.codice === aperta && eFond(f)) ? html`<span class="label lav-lab">Lavorazioni</span>` : ""}${att.filter((x) => x.fase === aperta).map((x) => html`<a class="lav-chip ${x.id === a.id ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(x.id)}"><span class="dot ${x.critica ? "crit" : ""}"></span>${x.nome}</a>`)}</div>` : ""}
+      ${aree.includes(aperta) ? html`<div class="lav-list">${aperta === FOND ? html`<span class="label lav-lab">Lavorazioni</span>` : ""}${attDi(aperta).map((x) => html`<a class="lav-chip ${x.id === a.id ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(x.id)}"><span class="dot ${x.critica ? "crit" : ""}"></span>${x.nome}</a>`)}</div>` : ""}
     </section>
     <div class="g3" style="margin-top:var(--space-5)">
       <div class="span2 colonna">
