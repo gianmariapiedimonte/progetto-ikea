@@ -537,6 +537,7 @@ class FondazioniIn(BaseModel):
     sostituisce: list[str] = []
     giornaliero: list[dict] = Field(min_length=1)
     recupero: list[RecuperoIn] = []
+    sposta_avanzamento: dict[str, str] = {}  # lavorazione sostituita → nuova fase a cadenza (FC-…)
 
 
 @app.put("/api/programmi/{pid}/plinti")
@@ -594,7 +595,22 @@ def applica_fondazioni(pid: int, body: FondazioniIn):
                 a["resa_giornaliera"] = round(a["quantita"] / r.durata_giorni, 3)
     piano["attivita"] = resto + nuove
     piano["plinti"] = {"parametri": p, "giornaliero": body.giornaliero, "sostituite": sorted(via - set(nuovi_ids)) or (piano.get("plinti") or {}).get("sostituite", [])}
-    return _salva_ricalcolato(prog, piano)
+    ris = _salva_ricalcolato(prog, piano)
+    # dopo il salvataggio, le quantità registrate in Avanzamento sulle lavorazioni sostituite passano alle nuove fasi
+    nuove_ids = {x["id"] for x in nuove}
+    sposta: dict[str, list[str]] = {}
+    for vecchia, nuova in body.sposta_avanzamento.items():
+        if vecchia in via and vecchia != nuova and nuova in nuove_ids:
+            sposta.setdefault(nuova, []).append(vecchia)
+    for nuova, vecchie in sposta.items():
+        db.run(
+            "INSERT INTO avanzamento (programma_id, attivita_id, giorno, quantita) "
+            "SELECT programma_id, %s, giorno, SUM(quantita) FROM avanzamento WHERE programma_id=%s AND attivita_id = ANY(%s) GROUP BY programma_id, giorno "
+            "ON CONFLICT (programma_id, attivita_id, giorno) DO UPDATE SET quantita=avanzamento.quantita + EXCLUDED.quantita, updated_at=now()",
+            (nuova, pid, vecchie),
+        )
+        db.run("DELETE FROM avanzamento WHERE programma_id=%s AND attivita_id = ANY(%s)", (pid, vecchie))
+    return ris
 
 
 # Scheda operativa di una lavorazione (generata da Claude e salvata)

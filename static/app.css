@@ -630,3 +630,13 @@ aside.colonna { gap: 20px; }
 @media (max-width: 760px) { .sc-r { grid-template-columns: 90px 1fr; } .sc-h { display: none; } }
 button.lav-chip { font: inherit; font-size: 14px; cursor: pointer; }
 .av-macro { margin-bottom: var(--space-5); }
+.pl-oggi { border: .8px solid var(--line); border-radius: var(--radius-md); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; background: var(--card); }
+.pl-oggi.on { border-color: var(--orange); background: var(--warm); }
+.pl-oggi-h { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; font-size: 14px; color: var(--graphite); }
+.pl-oggi-h input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--orange); flex: none; }
+.pl-oggi-h em { display: block; font-style: normal; font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+.pl-fatto { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.pl-f { background: var(--card); border: .8px solid var(--line); border-radius: var(--radius-sm); padding: 7px 10px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-muted); }
+.pl-f strong { font-size: 15px; color: var(--graphite); } .pl-f strong i { font-style: normal; font-weight: 400; font-size: 12px; color: var(--text-muted); }
+.pl-f-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; } .pl-f-bar > div { height: 100%; background: var(--orange); }
+.pl-f.fine .pl-f-bar > div { background: var(--success); }

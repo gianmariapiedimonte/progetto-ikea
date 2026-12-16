@@ -1316,7 +1316,9 @@ const reLav = {
 function lavorazioniPlinti(piano) {
   const pl = piano.attivita.filter((a) => /plint/i.test(a.nome) && !/scav|traccia/i.test(a.nome));
   const fasiPl = new Set(pl.map((a) => a.fase));
-  const tr = piano.attivita.filter((a) => /trav/i.test(a.nome) && fasiPl.has(a.fase));
+  // travi nella stessa fase dei plinti o in una fase di fondazioni a sé («Fondazioni - travi File 12-8»)
+  const faseFond = new Set(piano.fasi.filter((f) => /fondaz/i.test(f.nome)).map((f) => f.codice));
+  const tr = piano.attivita.filter((a) => /trav/i.test(a.nome) && (fasiPl.has(a.fase) || faseFond.has(a.fase)));
   const trova = (re) => pl.filter((a) => re.test(a.nome) && !(re === reLav.A && reLav.T.test(a.nome)));
   return { tutte: pl, travi: tr, M: trova(reLav.M), A: trova(reLav.A), T: pl.filter((a) => reLav.T.test(a.nome)), C: trova(reLav.C), G: trova(reLav.G), D: trova(reLav.D) };
 }
@@ -1359,7 +1361,9 @@ function parametriPlinti(prog, contratto) {
   const lp = lavorazioniPlinti(prog.piano);
   const rif = lp.M[0] || lp.tutte[0];
   const tot = rif && /^(n|nr|cad|pz)/i.test(rif.um || "") ? Math.round(rif.quantita) : 0;
-  const tr = lp.travi.find((a) => /^m/i.test(a.um || "") && !/m[²³23]/.test(a.um || ""));
+  const inMetri = lp.travi.filter((a) => /^m/i.test(a.um || "") && !/m[²³23]/.test(a.um || ""));
+  const scavi = inMetri.filter((a) => /scav/i.test(a.nome));     // con più file: i metri di tutte
+  const tr = scavi.length ? { quantita: scavi.reduce((t, a) => t + (a.quantita || 0), 0) } : inMetri[0];
   return { magrone_primo: 6, magrone: 3, armatura: 4.5, getto: 3, disarmo_dopo: 1, scorta: 5, squadra_operai: 3, squadra_ferraioli: 3, ...PLINTI_BASE,
     ...(tr ? { travi_ml_tot: Math.round(tr.quantita) } : {}),
     zone: zoneIniziali(areeContratto(contratto), tot || 50, rif ? rif.inizio : prog.piano.calcolo.inizio) };
@@ -1396,7 +1400,9 @@ function simulaPlinti(p, giorni) {
   // metri di travi della serie: quelli indicati, altrimenti il totale diviso in proporzione ai plinti
   const conMl = zone.some((z) => Number(z.ml) > 0);
   zone.forEach((z) => (z.ml = conMl ? Number(z.ml) || 0 : (p.travi_ml_tot * z.n) / tot));
-  const i0 = giorni.findIndex((g) => g >= zone[0].dal);
+  // ripartenza da oggi: si parte dalle quantità già eseguite (registrate in Avanzamento)
+  const F0 = p._fatto || null;
+  const i0 = giorni.findIndex((g) => g >= (F0 && p._da > zone[0].dal ? p._da : zone[0].dal));
   if (i0 < 0) return null;
   const r = reseFond(p);
   const O = p.squadra_operai, F = Math.min(p.squadra_ferraioli, p._maxF || MAX_FERRAIOLI);
@@ -1405,6 +1411,13 @@ function simulaPlinti(p, giorni) {
   const soglia = p.anticipo_travi >= 2 ? "A" : p.anticipo_travi >= 1 ? "G" : "D";
   const cumZ = []; zone.reduce((s, z) => (cumZ.push(s + z.n), s + z.n), 0);
   const c = { M: 0, A: 0, G: 0, D: 0, R: 0, TS: 0, TM: 0, TF: 0, TC: 0, TG: 0, TD: 0 };
+  if (F0) {
+    FASI_FOND.forEach((f) => (c[f.k] = Math.max(0, Math.min(Number(F0[f.k]) || 0, f.k === "R" ? totAtt : f.um === "m" ? totMl : tot))));
+    // un plinto gettato ha già magrone e armatura, una trave gettata ha già scavo, magrone, ferri e casseri
+    [["G", "D"], ["A", "G"], ["M", "A"], ["TC", "TG"], ["TF", "TC"], ["TM", "TF"], ["TS", "TM"]].forEach(([k, dopo]) => (c[k] = Math.max(c[k], c[dopo])));
+  }
+  const c0 = { ...c };
+  const daDisarmare = c.G - c.D;                                     // plinti già gettati, da disarmare
   const resto = { M: 0, A: 0, G: 0 };                               // frazioni di plinto che passano al giorno dopo
   const intero = (k, rate, max) => { const v = Math.max(0, Math.min(Math.floor(resto[k] + rate + 1e-9), max)); resto[k] = Math.min(0.999, Math.max(0, resto[k] + rate - v)); return v; };
   const storiaG = [], storiaTG = [], out = [];
@@ -1428,10 +1441,10 @@ function simulaPlinti(p, giorni) {
     const Ft = Math.min(F, r.TF ? ferDisp / r.TF : 0), Fp = F - Ft;
     const tf = Math.min(r.TF * Ft, ferDisp);
     // Plinti con gli operai e i ferraioli che restano
-    const d = k >= p.disarmo_dopo ? storiaG[k - p.disarmo_dopo] : 0;
+    const d = (k >= p.disarmo_dopo ? storiaG[k - p.disarmo_dopo] : 0) + (k === 0 ? daDisarmare : 0);
     const gT = intero("G", r.G * Op, ieri.A - c.G);
     const aT = intero("A", r.A * Fp, ieri.M - c.A);
-    const mT = k === 0 ? Math.min(Math.round(r.M1 * Op), disp) : intero("M", r.M * Op, Math.max(0, Math.min(disp - c.M, c.A + aT + p.scorta - c.M)));
+    const mT = k === 0 && !c0.M ? Math.min(Math.round(r.M1 * Op), disp) : intero("M", r.M * Op, Math.max(0, Math.min(disp - c.M, c.A + aT + p.scorta - c.M)));
     const pronti = Math.min(totAtt, Math.round(ieri.D * p.attacchi_plinto)) - c.R;
     const resaR = r.R * p.operai_motopicca;
     const rT = resaR > 0 && pronti > 0 && (pronti >= resaR || ieri.D >= tot) ? Math.min(resaR, pronti) : 0;
@@ -1449,6 +1462,7 @@ function simulaPlinti(p, giorni) {
   let cn = 0, cm = 0;
   const serie = zone.map((z) => {
     cn += z.n; cm += z.ml;
+    if (c0.D >= cn && c0.TD >= cm - eps) return { nome: z.nome, n: z.n, ml: Math.round(z.ml), entro: z.entro || "", fine: null, margine: null, fatta: true };
     const k = out.findIndex((x) => x.cum.D >= cn && x.cum.TD >= cm - eps);
     const fine = k < 0 ? null : out[k].g;
     const margine = z.entro && fine ? idxEntro(z.entro) - giorni.indexOf(fine) : null;
@@ -1461,10 +1475,65 @@ function simulaPlinti(p, giorni) {
     giorni: out, tot, totAtt, totMl: Math.round(totMl), serie, giorniR: out.filter((x) => x.R).length, fasi, attese, r, gu, O, F,
     finePlinti: fineDi(["D", "R"]), fineTravi: fineDi(["TD"]), fine: out.length ? out[out.length - 1].g : null,
     completa: c.D >= tot && c.TD >= totMl - eps && c.R >= totAtt,
-    ultimaZona: zone[zone.length - 1].dal, mcTrave: r.mcTrave,
+    ultimaZona: zone[zone.length - 1].dal, mcTrave: r.mcTrave, fatto0: F0 ? c0 : null,
     // senza travi: quanti plinti al giorno farebbe tutta la squadra; travi: metri al giorno con tutti gli operai
     ritmo: tondo(Math.min(r.M * O, r.A * F, r.G * O)), ritmoT: Math.round(Math.min(r.TS, r.TM * O, r.TF * F, r.TC * O, r.TG * O)),
   };
+}
+
+// Quantità già eseguite di plinti e travi, dalle registrazioni dell'Avanzamento. Vale sia per le
+// lavorazioni del Gantt di Claude (per nome) sia per quelle già applicate dal pannello (FC-…).
+function chiaveFond(a) {
+  if (/^FC-/.test(a.id)) return a.id.slice(3);
+  const n = a.nome.toLowerCase();
+  if (/plint/.test(n) && !/scav|tracc|rinterr|picchett|rilev/.test(n)) {
+    if (/rottur|attacch/.test(n)) return "R";
+    if (/disarm|maturaz/.test(n)) return "D";
+    if (/gett/.test(n)) return "G";
+    if (/casser/.test(n)) return "Gc";                 // casseratura da sola: conta se non c'è il getto
+    if (/armatur|ferr|gabbi/.test(n)) return "A";
+    if (/magron/.test(n)) return "M";
+    return null;
+  }
+  if (/trav/.test(n)) {
+    if (/scasser|disarm/.test(n)) return "TD";
+    if (/gett/.test(n)) return "TG";
+    if (/casser/.test(n)) return "TC";
+    if (/armatur|ferr/.test(n)) return "TF";
+    if (/magron/.test(n)) return "TM";
+    if (/scav/.test(n)) return "TS";
+  }
+  return null;
+}
+function fattoFondazioni(piano, registrazioni, oggi) {
+  const um = { n: /^(n|nr|cad|pz|plint)/i, m: /^(m|ml|m\.l\.)$/i };
+  const conGetto = piano.attivita.some((a) => chiaveFond(a) === "G");
+  const chiavi = {}, escluse = [];
+  piano.attivita.forEach((a) => {
+    let k = chiaveFond(a);
+    if (!k || (k === "Gc" && conGetto)) return;
+    if (k === "Gc") k = "G";
+    const f = FASI_FOND.find((x) => x.k === k);
+    if (f && f.um !== "attacchi" && a.um && !um[f.um === "m" ? "m" : "n"].test(String(a.um).trim())) { escluse.push(a.nome); return; }
+    chiavi[a.id] = k;
+  });
+  const tot = Object.fromEntries(FASI_FOND.map((f) => [f.k, 0]));
+  const perGiorno = {}, perAtt = {};
+  let ultimo = "";
+  (registrazioni || []).forEach((r) => {
+    if (r.giorno <= oggi && r.quantita > 0) perAtt[r.attivita_id] = (perAtt[r.attivita_id] || 0) + r.quantita;
+    const k = chiavi[r.attivita_id];
+    if (!k || r.giorno > oggi || !(r.quantita > 0)) return;
+    tot[k] += r.quantita;
+    (perGiorno[r.giorno] = perGiorno[r.giorno] || {})[k] = (perGiorno[r.giorno][k] || 0) + r.quantita;
+    if (r.giorno > ultimo) ultimo = r.giorno;
+  });
+  // milestone già raggiunte: tutte le sue lavorazioni hanno la quantità registrata completa
+  const raggiunte = (piano.milestones || []).filter((m) => (m.attivita || []).length && m.attivita.every((id) => {
+    const a = piano.attivita.find((x) => x.id === id);
+    return a && a.quantita > 0 && (perAtt[id] || 0) >= a.quantita - 1e-6;
+  })).map((m) => m.nome);
+  return { tot, perGiorno, perAtt, ultimo, chiavi, escluse, raggiunte, qualcosa: !!ultimo };
 }
 
 // Squadra più piccola che finisce entro la scadenza: operai liberi, ferraioli al massimo 3, un escavatorista
@@ -1623,26 +1692,40 @@ async function pannelloPlinti(c, prog, documenti) {
   const el = $("#plinti");
   if (!el) return;
   const lp = lavorazioniPlinti(prog.piano);
-  let giorni;
-  try { giorni = (await api("GET", `/api/programmi/${prog.id}/avanzamento`)).giorni_lavorativi; } catch { el.remove(); return; }
+  let giorni, av;
+  try { av = await api("GET", `/api/programmi/${prog.id}/avanzamento`); giorni = av.giorni_lavorativi; } catch { el.remove(); return; }
   // i giorni lavorativi del server arrivano a fine lavori + 60: per le simulazioni lunghe ne servono di più
   const ultimo = parseD(giorni[giorni.length - 1]);
   for (let d = new Date(ultimo); giorni.length < 900;) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) giorni.push(d.toISOString().slice(0, 10)); }
   const p = parametriPlinti(prog, await contrattoDi(documenti));
+  // Ripartenza da oggi: plinti e travi già fatti (registrati in Avanzamento) e solo il resto da simulare
+  const adesso = new Date();
+  const oggi = isoD(new Date(Date.UTC(adesso.getFullYear(), adesso.getMonth(), adesso.getDate())));
+  const fatto = fattoFondazioni(prog.piano, av.registrazioni, oggi);
+  const daOggiKey = `plinti-oggi-${prog.id}`;
+  let daOggi = fatto.qualcosa && localStorage.getItem(daOggiKey) !== "0";
+  const ripartenza = giorni.find((g) => (fatto.perGiorno[oggi] ? g > oggi : g >= oggi)) || oggi;
+  const conFatto = (q) => (daOggi ? { ...q, _fatto: fatto.tot, _da: ripartenza } : q);
+  // ripartendo da oggi, le milestone già raggiunte non contano più
+  const pianoCalc = () => (daOggi && fatto.raggiunte.length ? { ...prog.piano, milestones: (prog.piano.milestones || []).filter((m) => !fatto.raggiunte.includes(m.nome)) } : prog.piano);
   const num = (k, lab, nota, min = 0, step = 1) => html`<label class="pl-in"><span>${lab}${nota ? html`<em>${nota}</em>` : ""}</span><input class="input" type="number" min="${min}" step="${step}" data-p="${k}" value="${p[k]}"></label>`;
   const squadra = (q) => html`<b>${q.squadra_operai} operai + il capo squadra, ${plur(Math.min(q.squadra_ferraioli, MAX_FERRAIOLI), "ferraiolo", "ferraioli")}, ${q.operai_motopicca} con motopicca e l'escavatorista</b>`;
 
   const fondIds = [...lp.tutte, ...lp.travi].map((a) => a.id);
   const tagM = (m) => html`<span class="tag ${m >= 0 ? "ok" : "err"}">${m >= 0 ? `+${m}` : m} gg</span>`;
   const boxScadenza = (sim) => {
-    const pianoX = conMilestoneManuale(prog.piano, p, fondIds);
+    const pianoX = conMilestoneManuale(pianoCalc(), p, fondIds);
     const ora = cpmFondazioni(pianoX, giorni, fondIds, sim);
-    const serieEntro = sim.serie.filter((z) => z.entro);
+    const serieEntro = sim.serie.filter((z) => z.entro && !z.fatta);
+    const serieFatte = sim.serie.filter((z) => z.fatta);
     if (!ora.milestone.length && !serieEntro.length) return html`<div class="note info">${raw(I.info)}<div>Nel contratto non ci sono milestone con data: indica una data «entro il» per le serie o per le fondazioni.</div></div>`;
-    const d = dimensionaPlinti(p, giorni, prog.piano, fondIds);
+    const d = dimensionaPlinti(conFatto(p), giorni, pianoCalc(), fondIds);
     const pers = personeFond(p);
     const r = sim.r;
-    const ggFerr = sim.tot / r.A + sim.totMl / r.TF;            // giornate di ferraiolo: plinti + travi
+    const f0 = sim.fatto0 || {};
+    const restaPl = sim.tot - (f0.A || 0), restaMl = Math.round(sim.totMl - (f0.TF || 0));
+    const ggFerr = restaPl / r.A + restaMl / r.TF;              // giornate di ferraiolo: plinti + travi (che restano)
+    const passate = daOggi ? serieEntro.filter((z) => z.entro < ripartenza) : [];
     const sq = (q) => html`<b>${q.squadra_operai} operai + il capo squadra${q.operai_motopicca > 1 ? html`, ${q.operai_motopicca} con motopicca` : ""}</b>`;
     const marg = (x) => (isFinite(x.margine) ? ` (margine minimo ${plur(x.margine, "giorno", "giorni")} lavorativi)` : "");
     const uguale = (q) => CHIAVI_SQUADRA.every((k) => q[k] === p[k]);
@@ -1658,10 +1741,11 @@ async function pannelloPlinti(c, prog, documenti) {
     } else {
       const s = d.scelta, rec = s.rec;
       testo = html`Le fondazioni da sole non bastano: con ${plur(sim.F, "ferraiolo", "ferraioli")} le armature sono ${Math.round(ggFerr)} giornate di lavoro
-        (${sim.tot} plinti e ${sim.totMl} m di travi), cioè almeno ${Math.ceil(ggFerr / sim.F)} giorni lavorativi: anche con ${d.piuVeloce.q.squadra_operai} operai le fondazioni non finiscono prima del ${fmtD(d.piuVeloce.sim.fine)}.
-        ${s.ritSerie ? " Le date «entro il» delle serie non si rispettano con nessuna squadra: vanno riviste con il committente." : ""}
+        (${restaPl} plinti e ${restaMl} m di travi${sim.fatto0 ? " ancora da armare" : ""}), cioè almeno ${Math.ceil(ggFerr / sim.F)} giorni lavorativi: anche con ${d.piuVeloce.q.squadra_operai} operai le fondazioni non finiscono prima del ${fmtD(d.piuVeloce.sim.fine)}.
+        ${passate.length ? html` La data «entro il» ${passate.map((z) => `di ${z.nome} (${fmtD(z.entro)})`).join(" e ")} è già passata: ogni giorno in più conta per le penali, conviene chiudere il prima possibile.`
+          : s.ritSerie ? " Le date «entro il» delle serie non si rispettano con nessuna squadra: vanno riviste con il committente." : ""}
         Conviene ${sq(s.q)}, con fondazioni finite il ${fmtD(s.sim.fine)},
-        ${rec.modifiche.length ? (rec.finale.ritardo ? "ma anche aggiungendo persone sulle lavorazioni successive restano giorni di ritardo:" : "e recuperare i giorni che mancano con persone in più sulle lavorazioni successive (è la soluzione con meno giornate-uomo in totale):") : "."}`;
+        ${rec.modifiche.length ? (rec.finale.ritardo ? "ma anche aggiungendo persone sulle lavorazioni successive restano giorni di ritardo:" : "e recuperare i giorni che mancano con persone in più sulle lavorazioni successive (è la soluzione con meno giornate-uomo in totale):") : "senza lavorazioni successive su cui recuperare i giorni."}`;
       if (rec.modifiche.length) tabella = html`<table class="pl-rec"><thead><tr><th>Lavorazione</th><th>Persone</th><th>Durata, giorni lav.</th></tr></thead><tbody>
         ${rec.modifiche.map((m) => html`<tr><td>${m.nome}</td><td>${m.persone} → <b>${m.persone + m.piu}</b> (+${m.piu})</td><td>${m.durata} → <b>${m.nuova}</b></td></tr>`)}</tbody></table>
         <div class="pl-mil">${rec.finale.milestone.map((m) => html`<span>${m.nome} · ${fmtD(m.data)} → prevista ${fmtD(m.fine)} ${tagM(m.margine)}</span>`)}</div>`;
@@ -1671,15 +1755,33 @@ async function pannelloPlinti(c, prog, documenti) {
     return { box: html`<div class="pl-scad ${ko ? "ko" : "ok"}">
       <div class="caption">Scadenze con la squadra attuale (${pers} persone) · margini in giorni lavorativi</div>
       <div class="pl-mil">
+        ${serieFatte.map((z) => html`<span>${z.nome} (${z.n} plinti, ${z.ml} m di travi) · <span class="tag ok">già finita</span></span>`)}
+        ${daOggi ? fatto.raggiunte.map((n) => html`<span>${n} · <span class="tag ok">raggiunta</span></span>`) : ""}
         ${serieEntro.map((z) => html`<span>${z.nome} (${z.n} plinti, ${z.ml} m di travi) · entro ${fmtD(z.entro)} → finita ${z.fine ? fmtD(z.fine) : "—"} ${tagM(z.margine)}</span>`)}
         ${ora.milestone.map((m) => html`<span>${m.nome} · ${fmtD(m.data)} → prevista ${fmtD(m.fine)} ${tagM(m.margine)}</span>`)}</div>
       <p>${testo}</p>${tabella}<div class="pl-bottoni">${bottoni}</div></div>`, scelte: d ? { min: d.scelta, sicura: d.consigliata } : {} };
   };
 
+  // riquadro in testa ai risultati: quanto è già fatto e da quando riparte il calcolo
+  const boxOggi = (sim) => {
+    if (!fatto.qualcosa) return html`<div class="pl-oggi"><div class="caption">In Avanzamento non ci sono ancora quantità di plinti e travi: il calcolo parte dal primo giorno. Quando le registri, qui puoi ripartire da oggi.</div></div>`;
+    const totDi = (f) => (f.k === "R" ? sim.totAtt : f.um === "m" ? sim.totMl : sim.tot);
+    const f0 = sim.fatto0 || fatto.tot;
+    return html`<div class="pl-oggi ${daOggi ? "on" : ""}">
+      <label class="pl-oggi-h"><input type="checkbox" id="pl-oggi" ${daOggi ? "checked" : ""}>
+        <span><b>Riparti da oggi</b> con quello che è già stato fatto · registrato in Avanzamento fino al ${fmtD(fatto.ultimo)}
+        ${daOggi ? html`<em>Il calcolo riparte il ${fmtD(ripartenza)} con le rese del pannello, solo per quello che resta.</em>` : html`<em>Spento: il calcolo parte dal primo giorno, come se non fosse ancora stato fatto niente.</em>`}</span></label>
+      ${daOggi ? html`<div class="pl-fatto">${FASI_FOND.map((f) => { const t = totDi(f), v = Math.min(t, f0[f.k] || 0), pc = t ? Math.round((100 * v) / t) : 0;
+        return html`<div class="pl-f ${pc >= 100 ? "fine" : ""}"><span>${f.nome}</span><strong>${fmtN(Math.round(v))} <i>/ ${fmtN(Math.round(t))}${f.um === "m" ? " m" : ""}</i></strong><div class="pl-f-bar"><div style="width:${pc}%"></div></div></div>`; })}</div>` : ""}
+      ${daOggi && fatto.escluse.length ? html`<div class="caption">Non conteggiate perché misurate in altre unità: ${fatto.escluse.join(", ")}.</div>` : ""}
+    </div>`;
+  };
+
   const disegna = () => {
-    const sim = simulaPlinti(p, giorni);
+    const sim = simulaPlinti(conFatto(p), giorni);
     const ris = $("#pl-ris", el);
     if (!sim) { ris.innerHTML = '<p class="muted">Inserisci almeno una zona con plinti e data.</p>'; return; }
+    if (!sim.giorni.length) { ris.innerHTML = String(html`${boxOggi(sim)}<div class="note info">${raw(I.info)}<div>Secondo l'Avanzamento plinti e travi sono finiti: non resta niente da programmare.</div></div>`); legaOggi(); return; }
     const ng = sim.giorni.length;
     const col = `repeat(${ng}, minmax(30px, 1fr))`;
     const pct = (i) => (100 * i) / ng;
@@ -1689,9 +1791,11 @@ async function pannelloPlinti(c, prog, documenti) {
     const riga = (f) => html`<div class="pl-row"><span class="pl-n">${f.nome}${f.um === "m" ? html` <em>m</em>` : ""}</span><div class="pr-days" style="grid-template-columns:${col}">${sim.giorni.map((x) => cella(f, x))}</div></div>`;
     const tot = (lab, fn) => html`<div class="pl-row pl-tot"><span class="pl-n">${lab}</span><div class="pr-days" style="grid-template-columns:${col}">${sim.giorni.map((x) => html`<span>${fn(x)}</span>`)}</div></div>`;
     ris.innerHTML = String(html`
+      ${boxOggi(sim)}
       <div class="pl-kpi">
-        <div><div class="caption">Plinti · travi</div><strong>${sim.tot} · ${sim.totMl} m</strong></div>
-        <div><div class="caption">Durata fondazioni</div><strong>${ng} giorni lav.</strong></div>
+        ${sim.fatto0 ? html`<div><div class="caption">Da finire · plinti · travi</div><strong>${sim.tot - sim.fatto0.D} · ${Math.round(sim.totMl - sim.fatto0.TD)} m</strong></div>`
+          : html`<div><div class="caption">Plinti · travi</div><strong>${sim.tot} · ${sim.totMl} m</strong></div>`}
+        <div><div class="caption">${daOggi ? "Giorni che restano" : "Durata fondazioni"}</div><strong>${ng} giorni lav.</strong></div>
         <div><div class="caption">Ritmo a regime</div><strong>${sim.ritmo} plinti · ${sim.ritmoT} m/g</strong></div>
         <div><div class="caption">Dal → al</div><strong>${fmtD(sim.giorni[0].g).slice(0, 5)} → ${fmtD(sim.fine)}</strong></div>
       </div>
@@ -1719,6 +1823,7 @@ async function pannelloPlinti(c, prog, documenti) {
         ${FASI_TRAVI.map(riga)}
         ${tot(`Travi finite, m (su ${sim.totMl})`, (x) => Math.round(x.cum.TD || 0))}
       </div></div>`);
+    legaOggi();
     $$("[data-usa]", el).forEach((bs) => (bs.onclick = () => {
       const x = sc.scelte && sc.scelte[bs.dataset.usa];
       if (!x) return;
@@ -1784,6 +1889,10 @@ async function pannelloPlinti(c, prog, documenti) {
     </div>`);
 
   const salvaLocale = () => localStorage.setItem(plintiKey(prog), JSON.stringify(p));
+  function legaOggi() {
+    const t = $("#pl-oggi", el);
+    if (t) t.onchange = () => { daOggi = t.checked; localStorage.setItem(daOggiKey, daOggi ? "1" : "0"); disegna(); };
+  }
   const legaZone = () => {
     $$("[data-z]", el).forEach((row) => {
       const z = p.zone[row.dataset.z];
@@ -1801,19 +1910,28 @@ async function pannelloPlinti(c, prog, documenti) {
   legaZone();
   disegna();
   $("#pl-applica", el).onclick = () => {
-    const sim = simulaPlinti(p, giorni);
-    if (!sim) return;
+    const sim = simulaPlinti(conFatto(p), giorni);
+    if (!sim || !sim.giorni.length) return;
     const sost = [...lp.tutte, ...lp.travi];
     // se con questa squadra qualche milestone slitta, si salvano anche le persone in più sulle lavorazioni dopo
-    const pianoX = conMilestoneManuale(prog.piano, p, fondIds);
+    const pianoX = conMilestoneManuale(pianoCalc(), p, fondIds);
     const rec = cpmFondazioni(pianoX, giorni, fondIds, sim).ritardo ? recuperoMilestone(pianoX, giorni, fondIds, sim) : { modifiche: [] };
     const extra = rec.modifiche.length ? `\n\nPer recuperare i ritardi: ${rec.modifiche.map((m) => `${m.nome} da ${m.persone} a ${m.persone + m.piu} persone (${m.nuova} giorni)`).join("; ")}.` : "";
-    if (!confirm(`Le lavorazioni di plinti e travi nel Gantt (${sost.length}) diventano le fasi a cadenza, dal ${fmtD(sim.giorni[0].g)} al ${fmtD(sim.fine)}, con ${p.squadra_operai} operai + il capo squadra, ${sim.F} ferraioli, ${p.operai_motopicca} con motopicca e l'escavatorista. Le lavorazioni che venivano dopo partono a fondazioni finite.${extra}\n\nProcedo?`)) return;
+    // con la ripartenza da oggi i giorni già lavorati restano nel Gantt, con le quantità registrate
+    const passati = [];
+    if (daOggi) {
+      const primo = Object.keys(fatto.perGiorno).sort()[0];
+      giorni.filter((g) => g >= primo && g < sim.giorni[0].g).forEach((g) => passati.push({ g, ...Object.fromEntries(FASI_FOND.map((f) => [f.k, (fatto.perGiorno[g] || {})[f.k] || 0])) }));
+    }
+    const sposta = Object.fromEntries(sost.filter((a) => fatto.chiavi[a.id] && !/^FC-/.test(a.id)).map((a) => [a.id, `FC-${fatto.chiavi[a.id]}`]));
+    const daDal = passati.length ? passati[0].g : sim.giorni[0].g;
+    if (!confirm(`Le lavorazioni di plinti e travi nel Gantt (${sost.length}) diventano le fasi a cadenza, dal ${fmtD(daDal)} al ${fmtD(sim.fine)}${passati.length ? ` (fino a oggi con le quantità registrate, dal ${fmtD(sim.giorni[0].g)} il calcolo)` : ""}, con ${p.squadra_operai} operai + il capo squadra, ${sim.F} ferraioli, ${p.operai_motopicca} con motopicca e l'escavatorista. Le lavorazioni che venivano dopo partono a fondazioni finite.${Object.keys(sposta).length ? " Le quantità già registrate in Avanzamento passano alle nuove lavorazioni." : ""}${extra}\n\nProcedo?`)) return;
     guarded(async () => {
       await api("PUT", `/api/programmi/${prog.id}/plinti`, {
         parametri: p,
         sostituisce: sost.map((a) => a.id),
-        giornaliero: sim.giorni.map((x) => Object.fromEntries([["giorno", x.g], ...FASI_FOND.map((f) => [f.k, f.um === "m" ? tondo(x[f.k]) : x[f.k]])])),
+        giornaliero: [...passati, ...sim.giorni].map((x) => Object.fromEntries([["giorno", x.g], ...FASI_FOND.map((f) => [f.k, f.um === "m" ? tondo(x[f.k]) : x[f.k]])])),
+        sposta_avanzamento: sposta,
         recupero: rec.modifiche.map((m) => ({ id: m.id, persone: m.persone + m.piu, durata_giorni: m.nuova })),
       });
       localStorage.removeItem(plintiKey(prog));
