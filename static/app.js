@@ -2126,6 +2126,42 @@ function squadraDi(a, scheda) {
   return righe.length ? righe : [["Operai", a.persone || "—"]];
 }
 
+// Macroaree e lavorazioni della commessa (stessa struttura nelle schede e nell'avanzamento)
+function macroaree(piano, att) {
+  // Nelle fondazioni le stesse lavorazioni ripetute per file diverse (File 12-8, File 7-1…) sono una voce sola
+  const nomeLav = (x) => (isFondazione(piano, x) ? x.nome.replace(RE_FILE, "").trim() || x.nome : x.nome);
+  // Le lavorazioni di plinti e travi formano una macroarea sola, in qualunque fase del Gantt si trovino
+  const FOND = "fond";
+  const inFond = (x) => isFondazione(piano, x);
+  const areaDi = (x) => (inFond(x) ? FOND : macroDi(faseDi(piano, x), x.fase));
+  const ordineMacro = MACROAREE.map((m) => m.k);
+  const ordineFasi = Object.fromEntries(piano.fasi.map((f, i) => [f.codice, i]));
+  const aree = [...new Set(att.map(areaDi))].sort((x, y) => {
+    const ix = ordineMacro.indexOf(x), iy = ordineMacro.indexOf(y);
+    return (ix < 0 ? 50 + (ordineFasi[x] ?? 0) : ix) - (iy < 0 ? 50 + (ordineFasi[y] ?? 0) : iy);
+  });
+  const attDi = (k) => att.filter((x) => areaDi(x) === k);
+  const conImpianti = att.some((x) => areaDi(x) === "fin" && /impiant/i.test((faseDi(piano, x) || {}).nome || ""));
+  // voci della macroarea: lavorazioni con lo stesso nome (a meno della fila) raggruppate, in ordine di inizio
+  const voci = (k) => {
+    const m = new Map();
+    attDi(k).forEach((x) => { const n = nomeLav(x); if (!m.has(n)) m.set(n, []); m.get(n).push(x); });
+    return [...m.values()];
+  };
+  const nomeArea = (k) => {
+    const m = MACROAREE.find((x) => x.k === k);
+    if (m) return k === "fin" && conImpianti ? "FINITURE E IMPIANTI" : m.nome;
+    return ((piano.fasi.find((f) => f.codice === k) || { nome: k }).nome).toUpperCase();
+  };
+  // dentro la macroarea le lavorazioni restano divise per le fasi del Gantt
+  const gruppiArea = (k) => {
+    const out = new Map();
+    voci(k).forEach((g) => { const f = k === FOND ? "" : g[0].fase; if (!out.has(f)) out.set(f, []); out.get(f).push(g); });
+    return [...out.entries()].sort((x, y) => (ordineFasi[x[0]] ?? 0) - (ordineFasi[y[0]] ?? 0));
+  };
+  return { nomeLav, areaDi, aree, attDi, voci, nomeArea, gruppiArea, FOND };
+}
+
 async function sezioneLavorazioni(sec, ctx) {
   const { c, prog, documenti } = ctx;
   if (!prog) {
@@ -2142,8 +2178,7 @@ async function sezioneLavorazioni(sec, ctx) {
   const fase = faseDi(piano, a);
   const aud = localStorage.getItem("pubblico") || "op";
   const fond = isFondazione(piano, a);
-  // Nelle fondazioni le stesse lavorazioni ripetute per file diverse (File 12-8, File 7-1…) sono una voce sola
-  const nomeLav = (x) => (isFondazione(piano, x) ? x.nome.replace(RE_FILE, "").trim() || x.nome : x.nome);
+  const { nomeLav, areaDi, aree, voci, nomeArea, gruppiArea, FOND } = macroaree(piano, att);
   const gruppo = fond ? att.filter((x) => isFondazione(piano, x) && nomeLav(x) === nomeLav(a)) : [a];
   const gInizio = gruppo.reduce((m, x) => (x.inizio < m ? x.inizio : m), a.inizio);
   const gFine = gruppo.reduce((m, x) => (x.fine > m ? x.fine : m), a.fine);
@@ -2163,39 +2198,9 @@ async function sezioneLavorazioni(sec, ctx) {
       <div class="chips">${PUBBLICO.map(([k, l]) => html`<button class="pill ${aud === k ? "on" : ""}" data-aud="${k}">${l}</button>`)}</div></div>
   </div>`);
 
-  // macroaree = fasi del Gantt
-  // Le lavorazioni di plinti e travi formano una macroarea sola, in qualunque fase del Gantt si trovino
-  const FOND = "fond";
-  const inFond = (x) => isFondazione(piano, x);
-  const areaDi = (x) => (inFond(x) ? FOND : macroDi(faseDi(piano, x), x.fase));
-  const ordineMacro = MACROAREE.map((m) => m.k);
-  const ordineFasi = Object.fromEntries(piano.fasi.map((f, i) => [f.codice, i]));
-  const aree = [...new Set(att.map(areaDi))].sort((x, y) => {
-    const ix = ordineMacro.indexOf(x), iy = ordineMacro.indexOf(y);
-    return (ix < 0 ? 50 + (ordineFasi[x] ?? 0) : ix) - (iy < 0 ? 50 + (ordineFasi[y] ?? 0) : iy);
-  });
-  const attDi = (k) => att.filter((x) => areaDi(x) === k);
-  const conImpianti = att.some((x) => areaDi(x) === "fin" && /impiant/i.test((faseDi(piano, x) || {}).nome || ""));
   const areaKey = `area-${prog.id}`;
   const salvata = sessionStorage.getItem(areaKey);
   const aperta = salvata === "" ? "" : aree.includes(salvata) ? salvata : areaDi(a);
-  // voci della macroarea: lavorazioni con lo stesso nome (a meno della fila) raggruppate, in ordine di inizio
-  const voci = (k) => {
-    const m = new Map();
-    attDi(k).forEach((x) => { const n = nomeLav(x); if (!m.has(n)) m.set(n, []); m.get(n).push(x); });
-    return [...m.values()];
-  };
-  const nomeArea = (k) => {
-    const m = MACROAREE.find((x) => x.k === k);
-    if (m) return k === "fin" && conImpianti ? "FINITURE E IMPIANTI" : m.nome;
-    return ((piano.fasi.find((f) => f.codice === k) || { nome: k }).nome).toUpperCase();
-  };
-  // dentro la macroarea le lavorazioni restano divise per le fasi del Gantt
-  const gruppiArea = (k) => {
-    const out = new Map();
-    voci(k).forEach((g) => { const f = k === FOND ? "" : g[0].fase; if (!out.has(f)) out.set(f, []); out.get(f).push(g); });
-    return [...out.entries()].sort((x, y) => (ordineFasi[x[0]] ?? 0) - (ordineFasi[y[0]] ?? 0));
-  };
   const chipLav = (g) => html`<a class="lav-chip ${g.some((x) => x.id === a.id) ? "on" : ""}" href="#/c/${c.id}/lavorazioni/${encodeURIComponent(g[0].id)}"><span class="dot ${g.some((x) => x.critica) ? "crit" : ""}"></span>${nomeLav(g[0])}</a>`;
   const passi = scheda && scheda.passi && scheda.passi.length ? scheda.passi
     : [{ titolo: nomeLav(a), operaio: a.descrizione || "Descrizione non disponibile.", tecnico: a.note || a.descrizione || "" }];
@@ -2334,11 +2339,17 @@ async function sezioneAvanzamento(sec, ctx) {
   av.registrazioni.forEach((r) => ((reg[r.attivita_id] = reg[r.attivita_id] || {})[r.giorno] = r.quantita));
   const now = new Date();
   const oggi = isoD(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())));
-  const fasiUsate = piano.fasi.filter((f) => piano.attivita.some((a) => a.fase === f.codice));
-  const faseKey = `avfase-${prog.id}`;
-  const corrente = (f) => piano.attivita.some((a) => a.fase === f.codice && a.inizio <= oggi && a.fine >= oggi);
-  const fase = fasiUsate.find((f) => f.codice === sessionStorage.getItem(faseKey)) || fasiUsate.find((f) => /fondaz/i.test(f.nome)) || fasiUsate.find(corrente) || fasiUsate[0];
-  const atts = piano.attivita.filter((a) => a.fase === fase.codice).sort((a, b) => a.inizio.localeCompare(b.inizio) || a.id.localeCompare(b.id));
+  // Macroaree come nelle schede delle lavorazioni; dentro, le lavorazioni (tutte o una sola)
+  const tutte = ordinaAttivita(piano);
+  const M = macroaree(piano, tutte);
+  const areaKey = `avarea-${prog.id}`, lavKey = `avlav-${prog.id}`;
+  const corrente = (k) => M.attDi(k).some((a) => a.inizio <= oggi && a.fine >= oggi);
+  const area = M.aree.find((k) => k === sessionStorage.getItem(areaKey)) || M.aree.find((k) => k === M.FOND) || M.aree.find(corrente) || M.aree[0];
+  const vociArea = M.voci(area);
+  const lavScelta = vociArea.find((g) => M.nomeLav(g[0]) === sessionStorage.getItem(lavKey)) || null;
+  const atts = (lavScelta || M.attDi(area)).slice().sort((a, b) => a.inizio.localeCompare(b.inizio) || a.id.localeCompare(b.id));
+  const nomeVista = lavScelta ? M.nomeLav(lavScelta[0]) : M.nomeArea(area);
+  const fase = { nome: nomeVista };
 
   // giorno di cantiere di oggi (ultimo giorno lavorativo non futuro)
   let iOggi = -1;
@@ -2388,13 +2399,19 @@ async function sezioneAvanzamento(sec, ctx) {
   const passoDi = (r) => (r.per >= 20 ? Math.round(r.per / 10) : 1);
 
   sec.innerHTML = String(html`
-    <div class="chips fasi-scelta"><span class="caption" style="font-size:13px">Fase:</span>${fasiUsate.map((f) => html`<button class="pill ${f.codice === fase.codice ? "on" : ""}" data-fase="${f.codice}">${f.nome}</button>`)}</div>
+    <section class="card macro av-macro">
+      <div class="macro-head"><span class="label">Avanzamento della commessa · scegli una macroarea</span></div>
+      <div class="chips macro-row">${M.aree.map((k) => html`<button class="macro-btn ${k === area ? "on" : ""}" data-avarea="${k}" aria-pressed="${k === area}">${M.nomeArea(k)}</button>`)}</div>
+      <div class="lav-list"><span class="label lav-lab">Lavorazioni</span>
+        <button class="lav-chip ${lavScelta ? "" : "on"}" data-avlav="">Tutte (${vociArea.length})</button>
+        ${vociArea.map((g) => html`<button class="lav-chip ${g === lavScelta ? "on" : ""}" data-avlav="${M.nomeLav(g[0])}"><span class="dot ${g.some((x) => x.critica) ? "crit" : ""}"></span>${M.nomeLav(g[0])}</button>`)}</div>
+    </section>
     <section class="dark banner av-kpi">
       <div class="kpi"><div class="k">Oggi</div><div class="v">${fmtDshort(oggi)}${iOggi >= 0 && oggi >= piano.calcolo.inizio ? ` · giorno ${iOggi + 1}` : ""}</div></div>
       <div class="kpi"><div class="k">Lavorazioni finite</div><div class="v">${completate} su ${righe.length}</div></div>
-      <div class="kpi"><div class="k">Avanzamento fase</div><div class="v">${perc}%</div></div>
-      <div class="kpi"><div class="k">Fine fase prevista</div><div class="v accent">${fmtD(fineStimata)}</div></div>
-      <div class="guardare"><div class="eyebrow glow">DA GUARDARE</div><div>${peggio ? `${peggio.a.nome} · ${peggio.badge[1]}` : oggi < fInizio ? `La fase parte il ${fmtD(fInizio)}` : "Tutto in linea con il programma"}</div></div>
+      <div class="kpi"><div class="k">Avanzamento</div><div class="v">${perc}%</div></div>
+      <div class="kpi"><div class="k">Fine prevista</div><div class="v accent">${fmtD(fineStimata)}</div></div>
+      <div class="guardare"><div class="eyebrow glow">DA GUARDARE</div><div>${peggio ? `${peggio.a.nome} · ${peggio.badge[1]}` : oggi < fInizio ? `Si parte il ${fmtD(fInizio)}` : "Tutto in linea con il programma"}</div></div>
     </section>
     <div class="g3" style="margin-top:var(--space-5)">
       <section class="card top ok">
@@ -2402,7 +2419,7 @@ async function sezioneAvanzamento(sec, ctx) {
         <div class="kvs">${righe.map((r) => html`<div class="kv"><span>${r.a.nome}${r.a.voci_cme.length ? html`<span class="caption" style="display:block">voce ${r.a.voci_cme.slice(0, 2).join(", ")}${r.a.voci_cme.length > 2 ? "…" : ""}</span>` : ""}</span><strong>${fmtN(r.tot)} ${r.um}</strong></div>`)}</div>
       </section>
       <section class="card top span2">
-        <div class="card-head"><h2 class="card-title">Programma della fase</h2><span class="caption">${fmtD(fInizio)} → ${fmtD(fFine)} · ${finestra.length} giorni lavorativi</span></div>
+        <div class="card-head"><h2 class="card-title">Programma</h2><span class="caption">${fmtD(fInizio)} → ${fmtD(fFine)} · ${finestra.length} giorni lavorativi</span></div>
         <div class="mini-gantt">
           ${righe.map((r) => html`<div class="mg-row"><span class="mg-n" title="${r.a.nome}">${r.a.nome}</span>
             <div class="mg-track"><div class="mg-bar ${r.a.critica ? "crit" : ""}" style="left:${pct(r.gg[0] || r.a.inizio).toFixed(2)}%;width:${Math.max(1, (100 * r.gg.length) / finestra.length).toFixed(2)}%"></div>
@@ -2451,7 +2468,8 @@ async function sezioneAvanzamento(sec, ctx) {
   const sc = $("#pr-scroll"), co = $(".pr-head .oggi", sc);
   if (co) sc.scrollLeft = Math.max(0, co.offsetLeft - 250 - sc.clientWidth / 3);
 
-  $$("[data-fase]").forEach((b) => (b.onclick = () => { sessionStorage.setItem(faseKey, b.dataset.fase); render(); }));
+  $$("[data-avarea]").forEach((b) => (b.onclick = () => { sessionStorage.setItem(areaKey, b.dataset.avarea); sessionStorage.removeItem(lavKey); render(); }));
+  $$("[data-avlav]").forEach((b) => (b.onclick = () => { sessionStorage.setItem(lavKey, b.dataset.avlav); render(); }));
   const salva = (aid, giorno, quantita) => guarded(async () => {
     await api("PUT", `/api/programmi/${prog.id}/avanzamento`, { attivita_id: aid, giorno, quantita });
     sezioneAvanzamento(sec, ctx);

@@ -628,3 +628,5 @@ aside.colonna { gap: 20px; }
 .sc-ini .sc-d, .sc-ini .sc-n { color: var(--info); }
 .vinc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
 @media (max-width: 760px) { .sc-r { grid-template-columns: 90px 1fr; } .sc-h { display: none; } }
+button.lav-chip { font: inherit; font-size: 14px; cursor: pointer; }
+.av-macro { margin-bottom: var(--space-5); }
