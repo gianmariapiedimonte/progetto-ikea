@@ -98,6 +98,8 @@ def analizza_documento(doc_id: int) -> None:
             # la consegna cambiata a mano resta valida anche quando il contratto viene riletto
             cal = scheduler.Calendario.da_parametri({}, range(date.today().year - 2, date.today().year + 15))
             estratto, _ = sposta_consegna(estratto, _data(prima["data_consegna_lavori"]), cal)
+        if doc["tipo"] == "contratto" and prima.get("ultimazione_modificata") and _data(prima.get("data_ultimazione")):
+            estratto, _ = sposta_ultimazione(estratto, _data(prima["data_ultimazione"]))
         _salva_chunks(doc, _frammenti_da_estratto(estratto, doc["tipo"]))
         db.run(
             "UPDATE documenti SET stato='analizzato', errore='', estratto=%s, updated_at=now() WHERE id=%s",
@@ -213,12 +215,23 @@ def sposta_consegna(contratto: dict, nuova: date, cal: scheduler.Calendario) -> 
     nuovo = {**contratto, "data_consegna_lavori": nuova.isoformat(), "consegna_modificata": True,
              "scadenze": sposta(contratto.get("scadenze")), "aree_fondazioni": sposta(contratto.get("aree_fondazioni"))}
     g = int(contratto.get("durata_giorni") or 0)
-    if g > 0:
+    if g > 0 and not contratto.get("ultimazione_modificata"):
         fine = (cal.aggiungi_lavorativi(nuova, g) if lavorativi else nuova + timedelta(days=g - 1)).isoformat()
         if contratto.get("data_ultimazione"):
             mappa[contratto["data_ultimazione"]] = fine
         nuovo["data_ultimazione"] = fine
     return nuovo, mappa
+
+
+def sposta_ultimazione(contratto: dict, nuova: date) -> tuple[dict, dict[str, str]]:
+    """Nuova data di ultimazione lavori: cambiano l'ultimazione e le scadenze che coincidevano con
+    lei (es. «Termine finale»); le altre scadenze restano. Vale finché non la si cambia di nuovo,
+    anche se si sposta la consegna o si rilegge il contratto."""
+    vecchia = contratto.get("data_ultimazione") or ""
+    n = nuova.isoformat()
+    mappa = {vecchia: n} if vecchia else {}
+    scadenze = [{**s, "data": n} if vecchia and s.get("data") == vecchia else s for s in contratto.get("scadenze") or []]
+    return {**contratto, "data_ultimazione": n, "ultimazione_modificata": True, "scadenze": scadenze}, mappa
 
 
 def sposta_milestones(piano: dict, mappa: dict[str, str]) -> dict:

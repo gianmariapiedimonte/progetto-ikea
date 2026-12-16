@@ -40,3 +40,18 @@ def test_sposta_consegna_sposta_le_aree_relative():
                                      {"area": "File 7–1", "data": "2026-11-22", "giorni_dalla_consegna": 0}]}
     nuovo, _ = jobs.sposta_consegna(contratto, date(2026, 9, 16), cal)
     assert [a["data"] for a in nuovo["aree_fondazioni"]] == ["2026-10-31", "2026-11-22"]
+
+
+def test_sposta_ultimazione_e_poi_consegna():
+    cal = Calendario.da_parametri({}, range(2025, 2029))
+    contratto = {"data_consegna_lavori": "2026-08-24", "durata_giorni": 300, "tipo_giorni": "naturali_consecutivi",
+                 "data_ultimazione": "2027-06-19",
+                 "scadenze": [{"descrizione": "Termine finale", "data": "2027-06-19", "giorni_dalla_consegna": 0},
+                              {"descrizione": "TI1", "data": "2027-01-01", "giorni_dalla_consegna": 0}]}
+    nuovo, mappa = jobs.sposta_ultimazione(contratto, date(2027, 9, 6))
+    assert nuovo["data_ultimazione"] == "2027-09-06" and nuovo["ultimazione_modificata"]
+    assert [s["data"] for s in nuovo["scadenze"]] == ["2027-09-06", "2027-01-01"]
+    assert mappa == {"2027-06-19": "2027-09-06"}
+    # spostando poi la consegna, l'ultimazione cambiata a mano non si ricalcola dalla durata
+    dopo, _ = jobs.sposta_consegna(nuovo, date(2026, 9, 16), cal)
+    assert dopo["data_ultimazione"] == "2027-09-06"

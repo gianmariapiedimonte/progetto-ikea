@@ -291,10 +291,9 @@ class ConsegnaIn(BaseModel):
     data: date
 
 
-@app.put("/api/commesse/{cid}/consegna")
-def modifica_consegna(cid: int, body: ConsegnaIn):
-    """Cambia la data di consegna lavori: sposta le scadenze del contratto che ne dipendono e
-    ricalcola i programmi della commessa con le nuove milestone."""
+def _cambia_date_contratto(cid: int, cambia, data_inizio: date | None = None) -> dict:
+    """Applica una modifica alle date del contratto della commessa e ricalcola i suoi programmi
+    con le milestone spostate. cambia(estratto, calendario) -> (estratto, mappa vecchia → nuova data)."""
     _commessa(cid)
     doc = db.one(
         "SELECT id, estratto FROM documenti WHERE commessa_id=%s AND tipo='contratto' AND stato='analizzato' ORDER BY id LIMIT 1",
@@ -302,20 +301,34 @@ def modifica_consegna(cid: int, body: ConsegnaIn):
     )
     if not doc or not doc["estratto"]:
         raise HTTPException(400, "Carica e analizza prima il contratto.")
-    anni = range(body.data.year - 2, body.data.year + 15)
+    oggi = date.today()
     programmi = db.all_("SELECT * FROM programmi WHERE commessa_id=%s AND stato='pronto' AND piano IS NOT NULL", (cid,))
-    cal = scheduler.Calendario.da_parametri((programmi[0]["parametri"] if programmi else None) or {}, anni)
-    contratto, mappa = jobs.sposta_consegna(doc["estratto"], body.data, cal)
-    db.run("UPDATE documenti SET estratto=%s, updated_at=now() WHERE id=%s", (Jsonb(contratto), doc["id"]))
+    cal = scheduler.Calendario.da_parametri((programmi[0]["parametri"] if programmi else None) or {}, range(oggi.year - 3, oggi.year + 15))
+    contratto, mappa = cambia(doc["estratto"], cal)
+    nuovi = []
     for prog in programmi:
-        parametri = {**(prog["parametri"] or {}), "data_inizio": body.data.isoformat()}
-        piano = jobs.sposta_milestones(prog["piano"], mappa)
+        parametri = {**(prog["parametri"] or {}), **({"data_inizio": data_inizio.isoformat()} if data_inizio else {})}
         try:
-            nuovo = jobs.ricalcola(piano, parametri, contratto)
+            nuovi.append((prog["id"], parametri, jobs.ricalcola(jobs.sposta_milestones(prog["piano"], mappa), parametri, contratto)))
         except scheduler.SchedulerError as e:
             raise HTTPException(400, str(e))
-        db.run("UPDATE programmi SET parametri=%s, piano=%s, updated_at=now() WHERE id=%s", (Jsonb(parametri), Jsonb(nuovo), prog["id"]))
-    return {"estratto": contratto, "programmi": len(programmi)}
+    db.run("UPDATE documenti SET estratto=%s, updated_at=now() WHERE id=%s", (Jsonb(contratto), doc["id"]))
+    for pid, parametri, piano in nuovi:
+        db.run("UPDATE programmi SET parametri=%s, piano=%s, updated_at=now() WHERE id=%s", (Jsonb(parametri), Jsonb(piano), pid))
+    return {"estratto": contratto, "programmi": len(nuovi)}
+
+
+@app.put("/api/commesse/{cid}/consegna")
+def modifica_consegna(cid: int, body: ConsegnaIn):
+    """Cambia la data di consegna lavori: sposta le scadenze del contratto che ne dipendono e
+    ricalcola i programmi della commessa con le nuove milestone."""
+    return _cambia_date_contratto(cid, lambda e, cal: jobs.sposta_consegna(e, body.data, cal), body.data)
+
+
+@app.put("/api/commesse/{cid}/ultimazione")
+def modifica_ultimazione(cid: int, body: ConsegnaIn):
+    """Cambia la data di ultimazione lavori (scadenza finale) e ricalcola i programmi della commessa."""
+    return _cambia_date_contratto(cid, lambda e, cal: jobs.sposta_ultimazione(e, body.data))
 
 
 @app.delete("/api/documenti/{did}")

@@ -589,7 +589,7 @@ function spostamentiConsegna(e, nuova) {
   const out = (e.scadenze || []).filter((s) => Number(s.giorni_dalla_consegna) > 0)
     .map((s) => ({ nome: s.descrizione, da: s.data, a: piu(Number(s.giorni_dalla_consegna)), g: Number(s.giorni_dalla_consegna) }));
   const dur = Number(e.durata_giorni) || 0;
-  if (dur) out.push({ nome: "Ultimazione lavori", da: e.data_ultimazione, a: lav ? piu(dur) : piu(dur - 1), g: dur });
+  if (dur && !e.ultimazione_modificata) out.push({ nome: "Ultimazione lavori", da: e.data_ultimazione, a: lav ? piu(dur) : piu(dur - 1), g: dur });
   return out;
 }
 
@@ -608,7 +608,7 @@ function modificaConsegna(c, e) {
     const sp = spostamentiConsegna(e, v);
     prev.innerHTML = String(html`${sp.length ? html`<b>Si spostano con la consegna</b><ul class="plain">${sp.map((x) => html`<li>${x.nome} (${x.g} gg): ${x.da ? fmtD(x.da) : "—"} → <b>${fmtD(x.a)}</b></li>`)}</ul>`
       : html`<div>Nessuna scadenza è espressa in giorni dalla consegna.</div>`}
-      ${fisse.length || e.data_ultimazione ? html`<div>Restano fisse le date scritte nel contratto${!Number(e.durata_giorni) && e.data_ultimazione ? html`, compresa l’ultimazione del ${fmtD(e.data_ultimazione)}` : ""}.</div>` : ""}
+      ${fisse.length || e.data_ultimazione ? html`<div>Restano fisse le date scritte nel contratto${(!Number(e.durata_giorni) || e.ultimazione_modificata) && e.data_ultimazione ? html`, compresa l’ultimazione del ${fmtD(e.data_ultimazione)}` : ""}.</div>` : ""}
       <div>Il Gantt della commessa parte dalla nuova data e viene ricalcolato.</div>`);
   };
   inp.oninput = aggiorna; aggiorna(); inp.focus();
@@ -619,6 +619,41 @@ function modificaConsegna(c, e) {
     guarded(async () => {
       const r = await api("PUT", `/api/commesse/${c.id}/consegna`, { data: inp.value });
       toast(`Consegna lavori al ${fmtD(inp.value)}: scadenze aggiornate${r.programmi ? " e Gantt ricalcolato" : ""}.`);
+      render();
+    });
+  };
+}
+
+function modificaUltimazione(c, e) {
+  const box = $("#ultimazione-box");
+  const vecchia = e.data_ultimazione || "";
+  const legate = (e.scadenze || []).filter((s) => vecchia && s.data === vecchia);
+  box.innerHTML = String(html`<div class="consegna-ed">
+    <label class="kv"><span>Ultimazione</span><input class="input" type="date" id="ult-data" value="${vecchia}"></label>
+    <div class="caption" id="ult-prev"></div>
+    <div class="consegna-az"><button type="button" class="btn" id="ult-no">Annulla</button><button type="button" class="btn btn-primary" id="ult-ok">Salva e ricalcola</button></div>
+  </div>`);
+  const inp = $("#ult-data"), prev = $("#ult-prev");
+  const aggiorna = () => {
+    const v = inp.value;
+    if (!v) { prev.innerHTML = ""; return; }
+    const gg = vecchia ? Math.round((parseD(v) - parseD(vecchia)) / 86400000) : 0;
+    prev.innerHTML = String(html`<b>Cambia la scadenza finale</b><ul class="plain">
+        <li>Ultimazione di tutte le opere: ${vecchia ? fmtD(vecchia) : "—"} → <b>${fmtD(v)}</b>${gg ? ` (${gg > 0 ? "+" : ""}${gg} giorni)` : ""}</li>
+        ${legate.filter((s) => !/ultimaz|termine final/i.test(s.descrizione) || legate.length > 1).map((s) => html`<li>${s.descrizione}: anche questa scadenza passa al <b>${fmtD(v)}</b></li>`)}</ul>
+      ${e.data_consegna_lavori && v <= e.data_consegna_lavori ? html`<div class="bad">L’ultimazione deve venire dopo la consegna lavori (${fmtD(e.data_consegna_lavori)}).</div>` : ""}
+      <div>Le scadenze intermedie e la consegna restano come sono. Il Gantt della commessa viene ricalcolato: margini e ritardi si misurano sulla nuova data.</div>
+      ${Number(e.durata_giorni) ? html`<div>La durata di ${e.durata_giorni} giorni resta quella scritta nel contratto; d’ora in poi vale la data che indichi qui.</div>` : ""}`);
+  };
+  inp.oninput = aggiorna; aggiorna(); inp.focus();
+  $("#ult-no").onclick = () => render();
+  $("#ult-ok").onclick = () => {
+    if (!inp.value) return inp.reportValidity();
+    if (e.data_consegna_lavori && inp.value <= e.data_consegna_lavori) return toast("L’ultimazione deve venire dopo la consegna lavori.", true);
+    if (inp.value === vecchia) return render();
+    guarded(async () => {
+      const r = await api("PUT", `/api/commesse/${c.id}/ultimazione`, { data: inp.value });
+      toast(`Ultimazione lavori al ${fmtD(inp.value)}${r.programmi ? ": Gantt ricalcolato" : ""}.`);
       render();
     });
   };
@@ -712,7 +747,7 @@ async function sezioneContratto(sec, ctx) {
   sc.sort((a, b) => (a.data || "9999").localeCompare(b.data || "9999"));
 
   sec.innerHTML = String(html`
-    ${vecchia ? html`<div class="note info" style="margin-bottom:var(--space-5)">${raw(I.info)}<div style="flex:1">Questo contratto è stato letto con una versione precedente: rileggilo per avere anche ${"oneri_sicurezza" in e ? "le aree delle fondazioni con una scadenza propria (es. le file da consegnare prima)" : "oneri, ribasso, anticipazione, penale giornaliera e aree delle fondazioni con scadenza propria"}.${e.consegna_modificata ? " La data di consegna che hai cambiato resta." : ""}</div><button class="btn btn-soft" id="rileggi">${raw(I.refresh)} Rileggi</button></div>` : ""}
+    ${vecchia ? html`<div class="note info" style="margin-bottom:var(--space-5)">${raw(I.info)}<div style="flex:1">Questo contratto è stato letto con una versione precedente: rileggilo per avere anche ${"oneri_sicurezza" in e ? "le aree delle fondazioni con una scadenza propria (es. le file da consegnare prima)" : "oneri, ribasso, anticipazione, penale giornaliera e aree delle fondazioni con scadenza propria"}.${e.consegna_modificata || e.ultimazione_modificata ? ` ${e.consegna_modificata && e.ultimazione_modificata ? "Le date di consegna e di ultimazione che hai cambiato restano." : e.consegna_modificata ? "La data di consegna che hai cambiato resta." : "La data di ultimazione che hai cambiato resta."}` : ""}</div><button class="btn btn-soft" id="rileggi">${raw(I.refresh)} Rileggi</button></div>` : ""}
     <div class="g3">
       ${fileCard}
       <section class="card">
@@ -731,7 +766,8 @@ async function sezioneContratto(sec, ctx) {
         <div class="kvs">
           <div id="consegna-box"><button type="button" class="kv kv-mod" id="mod-consegna" title="Clicca per cambiare la data di consegna lavori">
             <span>Consegna lavori</span><strong>${e.data_consegna_lavori ? fmtD(e.data_consegna_lavori) : "—"} <span class="kv-ico">${raw(I.calendar)}</span></strong></button></div>
-          ${riga("Ultimazione", e.data_ultimazione ? fmtD(e.data_ultimazione) : "")}
+          <div id="ultimazione-box"><button type="button" class="kv kv-mod" id="mod-ultimazione" title="Clicca per cambiare la data di ultimazione lavori">
+            <span>Ultimazione</span><strong>${e.data_ultimazione ? fmtD(e.data_ultimazione) : "—"} <span class="kv-ico">${raw(I.calendar)}</span></strong></button></div>
           ${riga("Collaudo entro", e.collaudo_entro)}
           ${riga("Orario cantiere", e.orario_lavoro)}
         </div>
@@ -764,6 +800,7 @@ async function sezioneContratto(sec, ctx) {
   const ril = $("#rileggi");
   if (ril) ril.onclick = () => guarded(async () => { await api("POST", `/api/documenti/${doc.id}/analizza`); render(); });
   $("#mod-consegna").onclick = () => modificaConsegna(c, e);
+  $("#mod-ultimazione").onclick = () => modificaUltimazione(c, e);
   $("#add-scad").onclick = () => drawer("Aggiungi scadenza", html`
     <p class="muted" style="margin:0">Le scadenze del contratto diventano milestone del Gantt alla prossima generazione.</p>
     <label class="field"><span>Descrizione</span><input class="input" name="descrizione" required placeholder="Es. Blocco aule agibile per l’anno scolastico"></label>
