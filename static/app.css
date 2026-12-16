@@ -396,7 +396,9 @@ aside.colonna { gap: 20px; }
 .lav-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; padding: 7px 12px; border-radius: var(--radius-md); border: .8px solid var(--line); color: var(--graphite); background: var(--card); }
 .lav-chip:hover { background: var(--warm); }
 .lav-chip.on { background: var(--graphite); border-color: var(--graphite); color: #fff; }
-.macro-btn.fond { letter-spacing: .02em; font-weight: 600; }
+.macro-row { gap: 6px; flex-wrap: nowrap; }
+.macro-row .macro-btn { flex: 1 1 auto; min-width: 0; justify-content: center; text-align: center; line-height: 1.2; font-size: 13px; font-weight: 600; letter-spacing: .01em; gap: 6px; padding: 6px 10px; }
+@media (max-width: 900px) { .macro-row { flex-wrap: wrap; } }
 .lav-lab { width: 100%; }
 .lav-gruppi { display: flex; flex-direction: column; gap: 4px; }
 .lav-gruppi .lav-list + .lav-list { border-top: 0; padding-top: 6px; }

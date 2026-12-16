@@ -2130,7 +2130,7 @@ async function sezioneLavorazioni(sec, ctx) {
   sec.innerHTML = String(html`
     <section class="card macro">
       <div class="macro-head"><span class="label">Lavorazioni della commessa · scegli una macroarea</span><a href="#/c/${c.id}/programma">← Torna al Gantt</a></div>
-      <div class="chips">${aree.map((k) => { const n = voci(k).length, on = k === aperta;
+      <div class="chips macro-row">${aree.map((k) => { const n = voci(k).length, on = k === aperta;
         return html`<button class="macro-btn ${on ? "on" : ""} ${k === FOND ? "fond" : ""}" data-area="${k}" aria-expanded="${on}"><span>${on ? "▾" : "▸"}</span>${nomeArea(k)}</button>`; })}</div>
       ${aree.includes(aperta) ? html`<div class="lav-gruppi">${gruppiArea(aperta).map(([f, gg]) => html`<div class="lav-list">
         <span class="label lav-lab">${f ? (piano.fasi.find((x) => x.codice === f) || { nome: "Lavorazioni" }).nome : "Lavorazioni"}</span>${gg.map(chipLav)}</div>`)}</div>` : ""}
